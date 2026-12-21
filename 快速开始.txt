@@ -1,0 +1,22 @@
+MarketDock 行情条 v1.1.0 — Windows 任务栏实时行情
+GitHub: https://github.com/MuYu0505/MarketDock
+
+一、免安装直接运行
+    双击本文件夹里的 MarketDock.exe 即可。
+
+二、安装到本机并开机自启（不需要管理员权限）
+    在本文件夹打开 PowerShell（可在地址栏输入 powershell 回车），运行：
+        powershell -ExecutionPolicy Bypass -File .\install.ps1
+    安装到 %LOCALAPPDATA%\Programs\MarketDock，并创建开始菜单快捷方式、开机启动项。
+
+三、卸载
+        powershell -ExecutionPolicy Bypass -File .\uninstall.ps1
+    如要同时删除自选与设置：
+        powershell -ExecutionPolicy Bypass -File .\uninstall.ps1 -PurgeData
+
+说明：
+  - 需要 Windows 10/11 64 位，系统自带 .NET Framework 4.8。
+  - 行情来自公开接口，可能有延迟，仅供参考，不构成投资建议。
+  - 程序未做商业代码签名；Windows SmartScreen 首次运行可能提示“未知发布者”，
+    选择“更多信息 → 仍要运行”即可。源码在本仓库 src/ 中，可自行用 build.ps1 编译。
+  - 完整图文说明见 README.md、使用说明.html 和 screenshots/。

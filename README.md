@@ -116,6 +116,7 @@ MarketDock/
 ├─ build.ps1               使用系统自带 .NET Framework 4.8 C# 编译器编译
 ├─ install.ps1             安装 / 升级并设置当前用户开机自启
 ├─ uninstall.ps1           卸载（可选 -PurgeData）
+├─ 快速开始.txt            下载包里给普通用户的快速上手提示
 ├─ LICENSE                 MIT 开源许可
 ├─ CHANGELOG.md            版本更新记录
 └─ 使用说明.html           图文式本地帮助，供托盘菜单打开
