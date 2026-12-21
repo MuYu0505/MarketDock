@@ -1,0 +1,116 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>MarketDock 行情条 · 使用说明</title>
+<style>
+  :root { --paper:#f4efe5; --card:#fcf8f0; --ink:#232820; --muted:#6e695b; --line:#d9cebc; --brass:#7d6131; --inverse:#25332e; --red:#b34347; --green:#1c735e; }
+  * { box-sizing:border-box; }
+  body { margin:0; background:var(--paper); color:var(--ink); font:16px/1.8 "Microsoft YaHei UI","Segoe UI",sans-serif; }
+  main { max-width:920px; margin:0 auto; padding:52px 28px 72px; }
+  header { display:flex; gap:18px; align-items:center; border-bottom:1px solid var(--line); padding-bottom:26px; margin-bottom:28px; }
+  .mark { width:56px; height:56px; border-radius:8px; background:var(--inverse); color:#f8f2e5; display:grid; place-items:center; font:700 36px Georgia,serif; }
+  h1 { margin:0; font:700 38px/1.1 Georgia,serif; letter-spacing:-.5px; }
+  .sub { margin:6px 0 0; color:var(--muted); font-size:14px; letter-spacing:.4px; }
+  h2 { margin-top:36px; font:600 23px/1.4 "Microsoft YaHei UI",sans-serif; }
+  h3 { margin:22px 0 6px; font-size:17px; }
+  p { margin:8px 0; }
+  a { color:var(--brass); }
+  .lead { font-size:19px; line-height:1.85; }
+  .steps { counter-reset:step; list-style:none; padding:0; margin:18px 0; }
+  .steps li { position:relative; counter-increment:step; padding:16px 20px 16px 62px; background:var(--card); border:1px solid var(--line); margin-bottom:10px; border-radius:8px; }
+  .steps li:before { content:counter(step); position:absolute; left:19px; top:17px; width:26px; height:26px; border-radius:50%; background:var(--inverse); color:#f8f2e5; font:600 14px/26px Consolas,monospace; text-align:center; }
+  .note { border-left:3px solid var(--brass); padding:14px 18px; background:var(--card); margin:20px 0; border-radius:0 6px 6px 0; }
+  table { width:100%; border-collapse:collapse; margin:16px 0; background:var(--card); border:1px solid var(--line); border-radius:8px; overflow:hidden; font-size:14px; }
+  th { text-align:left; font-weight:600; background:#eae2d3; padding:10px 14px; }
+  td { padding:10px 14px; border-top:1px solid var(--line); vertical-align:top; }
+  kbd { font:12px Consolas,monospace; border:1px solid #c9bda8; border-bottom-width:2px; border-radius:4px; padding:1px 6px; background:#fcf8f0; }
+  code { font:13.5px Consolas,monospace; background:#ebe3d4; padding:2px 5px; border-radius:4px; }
+  .up { color:var(--red); } .down { color:var(--green); }
+  .muted { color:var(--muted); }
+  figure { margin:24px 0; }
+  figure img { display:block; max-width:100%; border-radius:8px; border:1px solid var(--line); }
+  figcaption { font-size:13px; color:var(--muted); margin-top:8px; }
+  footer { margin-top:44px; border-top:1px solid var(--line); padding-top:18px; color:var(--muted); font-size:13px; }
+  @media(max-width:600px){ main{padding:30px 18px;} h1{font-size:30px;} header{gap:12px;} .mark{width:46px;height:46px;font-size:29px;} }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <div class="mark">M</div>
+    <div><h1>MarketDock</h1><p class="sub">行情条 · 个人市场简报 / 使用说明</p></div>
+  </header>
+  <p class="lead">把关心的行情放在任务栏上，抬眼就能看到。<br><span class="muted">OKX 永续 · 美股 · 指数 · 现货黄金</span></p>
+
+  <h2>快速开始</h2>
+  <ol class="steps">
+    <li><b>打开自选面板。</b>点击任务栏行情条最右边的「自选」，或任意一项已固定的行情。</li>
+    <li><b>搜索并添加。</b>在顶部输入名称、代码或合约，如 <code>美光</code>、<code>NVDA</code>、<code>ASML</code>、<code>SOL-USDT-SWAP</code>。点「添加」或按 <kbd>Enter</kbd>，默认加入最匹配的一项。</li>
+    <li><b>固定到任务栏（让行情一直显示）。</b>在自选行右侧点击浅金色的「固定到任务栏」；按钮变为深色「✓ 已在任务栏 · 取消」，该行情立即加入底部行情条。要撤下时再点这个深色按钮。最多固定 7 个。</li>
+    <li><b>调整显示位置。</b>可以在面板里<b>按住任意一行上下拖动</b>：拖过相邻行的中线，这一行就在列表里立即让位；已固定的行情在其他已固定行之间换位时，任务栏顺序同步变化；未固定的行只改变自选列表顺序。也可以直接在任务栏行情条上<b>按住某一项向左右拖</b>，或点已固定行的 <b>‹</b> / <b>›</b> 按钮。顺序自动保存。</li>
+    <li><b>让面板不自动收起（可选）。</b>点面板右上角「保持展开」，这个窗口就会留在屏幕上，点击其他窗口也不收起；再点「已保持展开」恢复自动收起，点 × 仅关闭面板。<b>它和「固定到任务栏」是两回事</b>：固定行情请用对应行的「固定到任务栏」。</li>
+    <li><b>移除。</b>点该行最右侧的垃圾桶图标。再次搜索即可重新添加。</li>
+  </ol>
+
+  <figure>
+    <img src="screenshots/watchlist-panel.png" alt="MarketDock 暖纸墨色自选行情面板">
+    <figcaption>自选面板：每行右侧是「固定到任务栏」；固定后可上下拖行调整顺序，也可用 ‹ › 按钮。</figcaption>
+  </figure>
+
+  <h2>行情条上的小细节</h2>
+  <p>任务栏行情条会自动找系统任务栏里的空位：不覆盖你的程序图标，也不遮挡右侧托盘。它支持 <span class="up">红色上涨</span> / <span class="down">绿色下跌</span>，价格使用等宽字形，涨跌一并显示，打开面板前的最后一步也不用猜。</p>
+  <p>如果同时打开的程序很多、空位不足，行情条会优先显示前面的已固定品种，多出的收进「+N」入口；关闭一些程序后自动恢复。</p>
+  <h3>面板会自动收起？</h3>
+  <p>默认情况下，点面板以外的任意窗口，它就会自动收起——这是正常的「下拉菜单」行为，此时行情条和托盘仍一直在。点击任务栏上的「自选」即可重新打开。需要它一直显示时，请点右上角「保持展开」；按钮变成深色「已保持展开」后，点击其他窗口不再收起。注意它只控制面板；<b>让某只股票常驻任务栏，请点那一行右侧的「固定到任务栏」</b>。</p>
+
+  <h2>快捷键</h2>
+  <table>
+    <tr><th>按键</th><th>作用</th></tr>
+    <tr><td><kbd>Esc</kbd></td><td>有搜索词时清空搜索；搜索框为空时关闭面板</td></tr>
+    <tr><td><kbd>Enter</kbd></td><td>添加最匹配的搜索结果</td></tr>
+    <tr><td><kbd>F5</kbd></td><td>立即刷新全部行情</td></tr>
+    <tr><td><kbd>Ctrl</kbd> + <kbd>F</kbd></td><td>聚焦搜索框并全选</td></tr>
+    <tr><td><kbd>Tab</kbd> / <kbd>Enter</kbd> / 空格</td><td>在搜索、添加、固定、左右移动、移除等按钮间移动并触发</td></tr>
+  </table>
+
+  <h2>托盘与右键菜单</h2>
+  <p>任务栏通知区域中的深青色方块、带一条上升走势线的图标即 MarketDock。左键单击打开自选；右键可：</p>
+  <ul>
+    <li><b>立即刷新行情</b>：马上重新请求全部数据源；</li>
+    <li><b>打开自选行情</b>：把行情条唤到前台并打开面板；左键单击托盘图标作用相同；</li>
+    <li><b>开机自动显示</b>：开关当前用户登录后的自动启动；</li>
+    <li><b>查看使用说明</b>：用默认浏览器打开本页；</li>
+    <li><b>退出行情条</b>：彻底退出程序，之后可从开始菜单「行情条 MarketDock」重新打开。</li>
+  </ul>
+  <p>在任务栏行情条上<b>右键</b>也会打开同一菜单。本版已移除“隐藏行情条”的勾选项。此外，Windows 任务栏本身也是置顶窗口，之前点击任务栏后它有时会盖住行情条；现在行情条会保持自己在任务栏上方，但不会高高盖在普通窗口/游戏之上——检测到<b>全屏游戏或全屏视频</b>在前台时，它会像系统任务栏一样自动隐藏让开，退出全屏或切回普通窗口后自动恢复。</p>
+
+  <h2>数据从哪里来</h2>
+  <table>
+    <tr><th>品种</th><th>数据源</th><th>自动刷新</th><th>备注</th></tr>
+    <tr><td>OKX 永续合约</td><td>OKX 公共行情</td><td>约 1.5 秒</td><td>最新成交价、24h 涨跌 / 高低、买一 / 卖一，24/7 交易</td></tr>
+    <tr><td>美股 / ETF / 指数 / 期货</td><td>Yahoo Finance</td><td>约 6 秒</td><td>常规交易时段最新价与前收；状态标注交易中 / 盘前 / 盘后 / 已收盘</td></tr>
+    <tr><td>现货黄金 XAU/USD</td><td>TradingView（OANDA）</td><td>约 6 秒</td><td>主源暂时不可用时自动降级为 Gold-API 实时金价并标注「备用源」</td></tr>
+  </table>
+  <div class="note">行情来自公开数据接口，可能延迟或暂时中断，<b>仅供参考，不构成投资建议</b>。MarketDock 不连接交易账户，也不会下单。</div>
+  <p><b>周末 / 节假日价格为什么不动？</b> 美股休市时显示最近收盘价并标注「已收盘」；OKX 永续仍会持续更新。<b>黄金为什么显示「涨跌 —」？</b> 说明当前走的是备用源，主源恢复后会自动切回正常涨跌。</p>
+  <p>某行显示「更新重试中」或一直加载通常是网络或公开接口临时异常，程序会自动重试。把鼠标停在右上角的「实时行情」上可看到各数据源的具体错误信息，也可以按 <kbd>F5</kbd> 立即重试。</p>
+
+  <h2>怎样唤醒行情条</h2>
+  <p>正常情况下行情条一直显示；它会在系统任务栏上方待命，但遇到<b>全屏游戏 / 全屏视频</b>会自动隐藏，不会挡在游戏画面上，切回桌面或普通窗口后很快重新出现。它也没有“隐藏行情条”的开关。仍然可以<b>左键单击任务栏通知区域的行情图标</b>把行情条唤到前台并打开面板，或从开始菜单再次打开「行情条 MarketDock」（已经运行时不会重复启动）。若右键点击了「退出行情条」，从开始菜单启动即可。如果为了拖拽或看盘，也可以在面板右上角点「保持展开」让它暂时不自动收起。</p>
+
+  <h2>你的数据保存在哪里</h2>
+  <table>
+    <tr><th>内容</th><th>位置（当前用户）</th></tr>
+    <tr><td>程序</td><td><code>%LOCALAPPDATA%\Programs\MarketDock\MarketDock.exe</code></td></tr>
+    <tr><td>自选、固定顺序、「保持展开」状态</td><td><code>%LOCALAPPDATA%\MarketDock\state.json</code></td></tr>
+    <tr><td>日志（排查问题时使用）</td><td><code>%LOCALAPPDATA%\MarketDock\logs\marketdock.log</code></td></tr>
+    <tr><td>开机启动项</td><td><code>HKCU\Software\Microsoft\Windows\CurrentVersion\Run\MarketDock</code></td></tr>
+  </table>
+  <p>卸载程序会保留你的自选与设置；加 <code>-PurgeData</code> 参数可一起清除。再次运行安装脚本即可升级或修复，不会丢自选。</p>
+
+  <footer>MarketDock 1.1 · 原生 Windows 任务栏行情条 · 无需账号或 API Key · 不涉及交易</footer>
+</main>
+</body>
+</html>

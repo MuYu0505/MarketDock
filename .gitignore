@@ -1,0 +1,9 @@
+# Local test output / archives / build workspace
+artifacts/
+release/
+.vs/
+bin/
+obj/
+*.user
+*.tmp
+*.log
