@@ -54,6 +54,7 @@ namespace MarketDock
 
             _tray.ShowPanelRequested += ShowPopupFromTray;
             _tray.RefreshRequested += OnRefreshRequested;
+            _tray.DiagnosticsRequested += OnDiagnosticsRequested;
             _tray.AutoStartRequested += OnAutoStartRequested;
             _tray.HelpRequested += OnHelpRequested;
             _tray.ExitRequested += OnExitRequested;
@@ -192,6 +193,21 @@ namespace MarketDock
                 else _tray.ShowError("使用说明文件位于安装目录中。");
             }
             catch (Exception ex) { AppLog.Write("Help open failed: " + ex.Message); }
+        }
+
+        private void OnDiagnosticsRequested()
+        {
+            try
+            {
+                string report = _bar.BuildTaskbarDiagnostics();
+                MessageBox.Show(report, "MarketDock · 任务栏适配检测",
+                    MessageBoxButton.OK, MessageBoxImage.Information);
+            }
+            catch (Exception ex)
+            {
+                AppLog.Write("Taskbar diagnostics failed: " + ex);
+                _tray.ShowError("无法读取任务栏检测结果，请查看日志。");
+            }
         }
 
         private void UpdateTrayChecks()

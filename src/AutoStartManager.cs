@@ -66,12 +66,14 @@ namespace MarketDock
         private readonly Icon _icon;
         private readonly ToolStripMenuItem _autoStartItem;
         private readonly ToolStripMenuItem _refreshItem;
+        private readonly ToolStripMenuItem _diagnosticsItem;
         private readonly ToolStripMenuItem _openItem;
         private bool _disposed;
         private bool _syncing;
 
         public event Action ShowPanelRequested;
         public event Action RefreshRequested;
+        public event Action DiagnosticsRequested;
         public event Action<bool> AutoStartRequested;
         public event Action HelpRequested;
         public event Action ExitRequested;
@@ -88,6 +90,8 @@ namespace MarketDock
             _openItem.Click += (s, e) => Raise(ShowPanelRequested);
             _refreshItem = new ToolStripMenuItem("立即刷新行情");
             _refreshItem.Click += (s, e) => Raise(RefreshRequested);
+            _diagnosticsItem = new ToolStripMenuItem("任务栏适配检测…");
+            _diagnosticsItem.Click += (s, e) => Raise(DiagnosticsRequested);
             _autoStartItem = new ToolStripMenuItem("开机自动显示") { Checked = autoStart, CheckOnClick = true };
             _autoStartItem.CheckedChanged += (s, e) =>
             {
@@ -103,7 +107,7 @@ namespace MarketDock
             exitItem.Click += (s, e) => Raise(ExitRequested);
             _menu.Items.AddRange(new ToolStripItem[]
             {
-                _openItem, new ToolStripSeparator(), _refreshItem, _autoStartItem,
+                _openItem, new ToolStripSeparator(), _refreshItem, _diagnosticsItem, _autoStartItem,
                 helpItem, new ToolStripSeparator(), exitItem
             });
             Icon loaded = null;
