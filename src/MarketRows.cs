@@ -1,4 +1,5 @@
 using System;
+using System.Linq;
 using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
@@ -10,403 +11,228 @@ namespace MarketDock
 {
     internal static class RowVisuals
     {
-        public static string BadgeText(FavoriteItem f)
+        public static string Code(FavoriteItem f)
         {
-            if (f.Source == Catalog.SrcGold) return "Au";
-            string s = f.Symbol ?? "";
-            if (f.Source == Catalog.SrcOkx)
-            {
-                s = s.Split('-')[0];
-            }
-            else
-            {
-                if (s.StartsWith("^", StringComparison.Ordinal)) s = s.Substring(1);
-                if (s.EndsWith("-USD", StringComparison.OrdinalIgnoreCase)) s = s.Substring(0, s.Length - 4);
-                if (s.EndsWith("=F", StringComparison.OrdinalIgnoreCase)) s = s.Substring(0, s.Length - 2);
-            }
-            s = s.ToUpperInvariant();
-            if (s.Length > 4) s = s.Substring(0, 4);
-            return s.Length == 0 ? "MD" : s;
+            return f.Source == Catalog.SrcOkx ? f.Symbol.Split('-')[0] :
+                (f.Source == Catalog.SrcGold ? "XAU/USD" : f.Symbol);
         }
 
-        public static Brush BadgeForeground(FavoriteItem f)
+        public static string Market(FavoriteItem f)
         {
-            switch (f.Kind)
-            {
-                case "swap": case "crypto": return Palette.B("#1D6555");
-                case "index": return Palette.B("#594A74");
-                case "etf": return Palette.B("#355870");
-                case "commodity": case "futures": return Palette.B("#785922");
-                case "currency": return Palette.B("#2B5F66");
-                default: return Palette.B("#2D4960");
-            }
+            return f.Source == Catalog.SrcOkx ? "永续" : f.Kind == "stock" ? "美股" :
+                f.Source == Catalog.SrcGold ? "现货" : Ui.KindName(f.Kind);
         }
 
-        public static Brush BadgeBackground(FavoriteItem f)
+        public static Border Tag(FavoriteItem f)
         {
-            switch (f.Kind)
-            {
-                case "swap": case "crypto": return Palette.B("#E0ECE5");
-                case "index": return Palette.B("#EBE4EF");
-                case "etf": return Palette.B("#E3EAF0");
-                case "commodity": case "futures": return Palette.B("#F2E7CD");
-                case "currency": return Palette.B("#E0EEEC");
-                default: return Palette.B("#E6ECEF");
-            }
+            bool swap = f.Source == Catalog.SrcOkx;
+            bool stock = f.Kind == "stock" || f.Kind == "etf";
+            var label = Ui.Txt(Market(f),11,swap ? Palette.AccentDeep : stock ? Palette.Violet : Palette.InkSoft,true);
+            var box = Ui.Box(label,swap ? Palette.PanelDeep : stock ? Palette.VioletSoft : Palette.LineSoft,
+                4,new Thickness(5,1,5,1));
+            box.VerticalAlignment = VerticalAlignment.Center;
+            box.Margin = new Thickness(7,1,0,0);
+            box.ToolTip = f.Symbol + "  " + f.Market;
+            return box;
         }
 
-        public static Border Badge(FavoriteItem f)
+        public static Grid Table(bool narrow, UIElement name, UIElement chart, UIElement price, UIElement change, UIElement tools)
         {
-            string txt = BadgeText(f);
-            var tb = Ui.Txt(txt, txt.Length >= 4 ? 9.6 : 11.7, BadgeForeground(f), true, true);
-            tb.HorizontalAlignment = HorizontalAlignment.Center;
-            tb.TextTrimming = TextTrimming.None;
-            return new Border
+            var grid = Ui.Columns(narrow ? new double[]{-1,0.1,122,92,96} :
+                new double[]{-1.48,-1,142,122,108},name,chart,price,change,tools);
+            if (narrow) chart.Visibility=Visibility.Collapsed;
+            grid.Margin = new Thickness(12,0,4,0);
+            return grid;
+        }
+
+        public static Grid Header(bool narrow)
+        {
+            var trend = Ui.Txt("分钟走势",11.5,Palette.Muted);
+            trend.HorizontalAlignment = HorizontalAlignment.Center;
+            var price = Ui.Txt("最新价 / 涨跌额",11.5,Palette.Muted);
+            price.HorizontalAlignment = HorizontalAlignment.Right;
+            var change = Ui.Txt("涨跌幅",11.5,Palette.Muted);
+            change.HorizontalAlignment = HorizontalAlignment.Center;
+            var tools = Ui.Txt("提醒 / 固定",11.5,Palette.Muted);
+            tools.HorizontalAlignment = HorizontalAlignment.Center;
+            var grid = Table(narrow,Ui.Txt("名称 / 市场",11.5,Palette.Muted),trend,price,change,tools);
+            grid.Height=30;
+            return grid;
+        }
+
+        public static void Menu(FrameworkElement anchor, string[] names, Action<int> action)
+        {
+            var menu = new ContextMenu { FontFamily = Fonts.Ui, FontSize = 13, PlacementTarget=anchor,
+                Placement = System.Windows.Controls.Primitives.PlacementMode.Bottom,
+                Background = Palette.Panel, Foreground = Palette.Ink, BorderBrush = Palette.Line };
+            for (int i=0;i<names.Length;i++)
             {
-                Width = 40, Height = 32, CornerRadius = new CornerRadius(5),
-                Background = BadgeBackground(f), Child = tb, VerticalAlignment = VerticalAlignment.Center,
-                SnapsToDevicePixels = true
-            };
+                int selected = i;
+                var item = new MenuItem { Header=names[i], Padding=new Thickness(10,6,10,6), Foreground=Palette.Ink };
+                item.Click += (s,e) => action(selected);
+                item.MouseEnter += (s,e) => item.Foreground=Brushes.Black;
+                item.MouseLeave += (s,e) => item.Foreground=Palette.Ink;
+                menu.Items.Add(item);
+            }
+            menu.IsOpen = true;
         }
     }
 
-    /// <summary>One row of the watchlist ledger. The card boundary belongs to the parent panel.</summary>
     internal sealed class FavoriteRow : Border
     {
         public readonly string FavoriteId;
-        public int PinnedIndex = -1;
-        public event Action<string> PinRequested;
-        public event Action<string> RemoveRequested;
+        public int PinnedIndex;
+        public event Action<string> PinRequested, RemoveRequested;
         public event Action<string, int> MoveRequested;
+        public event Action<string, bool> ExpandRequested;
 
         private readonly FavoriteItem _fav;
-        private readonly TextBlock _subtitle;
-        private readonly TextBlock _price;
-        private readonly TextBlock _change;
-        private readonly ActionBorder _pinButton;
-        private readonly StackPanel _pinContent;
-        private readonly ActionBorder _removeButton;
-        private readonly System.Windows.Shapes.Path _removeIconPath;
-        private readonly StackPanel _orderPanel;
-        private DispatcherTimer _flashTimer;
-        private bool _pinned;
-        private bool _hover;
-        private bool _pinHover;
+        private readonly TextBlock _subtitle, _price, _amount, _change;
+        private readonly Border _pill;
+        private readonly PriceChart _spark;
+        private readonly string _description;
         private bool _flash;
+        private readonly ActionBorder _more;
+        private readonly bool _left, _right;
 
-        public FavoriteRow(FavoriteItem fav, Quote quote, string error, bool pinned, bool canMoveLeft, bool canMoveRight)
+        public FavoriteRow(FavoriteItem fav, int pin, int pinCount, bool narrow)
         {
             _fav = fav;
             FavoriteId = fav.Id;
-            _pinned = pinned;
-            Height = 58;
-            Margin = new Thickness(0);
-            CornerRadius = new CornerRadius(0);
-            BorderThickness = new Thickness(0, 0, 0, 1);
-            BorderBrush = Palette.LineSoft;
-            Background = Brushes.Transparent;
-            SnapsToDevicePixels = true;
-            UseLayoutRounding = true;
-
-            var grid = new Grid();
-            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(186) });
-            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(48) });
-            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(134) });
-            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(38) });
-
-            var badge = RowVisuals.Badge(fav);
-            badge.Margin = new Thickness(12, 0, 8, 0);
-            Grid.SetColumn(badge, 0);
-            grid.Children.Add(badge);
-
-            var names = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
-            var nameText = Ui.Txt(fav.Name, 14.3, Palette.Ink, true);
-            nameText.TextTrimming = TextTrimming.CharacterEllipsis;
-            names.Children.Add(nameText);
-            _subtitle = Ui.Txt("", 10.4, Palette.Muted, false);
-            _subtitle.Margin = new Thickness(0, 3.5, 8, 0);
-            _subtitle.TextTrimming = TextTrimming.CharacterEllipsis;
-            names.Children.Add(_subtitle);
-            Grid.SetColumn(names, 1);
-            grid.Children.Add(names);
-
-            var priceStack = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(6, 0, 10, 0) };
-            _price = Ui.Txt("…", 16.6, Palette.Ink, true, true);
-            _price.TextAlignment = TextAlignment.Right;
-            _price.HorizontalAlignment = HorizontalAlignment.Stretch;
-            _price.TextTrimming = TextTrimming.CharacterEllipsis;
-            priceStack.Children.Add(_price);
-            _change = Ui.Txt("", 10.6, Palette.Flat, true, true);
-            _change.TextAlignment = TextAlignment.Right;
-            _change.Margin = new Thickness(0, 2.5, 0, 0);
-            priceStack.Children.Add(_change);
-            Grid.SetColumn(priceStack, 2);
-            grid.Children.Add(priceStack);
-
-            // Taskbar-order controls: only pinned rows show ‹ › and move within the pinned strip.
-            _orderPanel = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center, HorizontalAlignment = HorizontalAlignment.Center, Width = 48, Visibility = pinned ? Visibility.Visible : Visibility.Collapsed };
-            ActionBorder left = MakeOrderButton(IconData.ChevronLeft, canMoveLeft, "在任务栏左移 " + fav.Name, "在任务栏向左移动一位");
-            left.Activated += () => { var h = MoveRequested; if (h != null) h(FavoriteId, -1); };
-            ActionBorder right = MakeOrderButton(IconData.Chevron, canMoveRight, "在任务栏右移 " + fav.Name, "在任务栏向右移动一位");
-            right.Activated += () => { var h = MoveRequested; if (h != null) h(FavoriteId, 1); };
-            _orderPanel.Children.Add(left);
-            _orderPanel.Children.Add(right);
-            Grid.SetColumn(_orderPanel, 3);
-            grid.Children.Add(_orderPanel);
-
-            _pinContent = new StackPanel
-            {
-                Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center,
-                HorizontalAlignment = HorizontalAlignment.Center
+            PinnedIndex = pin;
+            _left = pin > 0;
+            _right = pin >= 0 && pin < pinCount-1;
+            Height = 62;
+            BorderBrush=Palette.LineSoft;
+            BorderThickness=new Thickness(0,0,0,1);
+            CornerRadius=new CornerRadius(6);
+            Cursor=Cursors.Hand;
+            Focusable=true;
+            KeyboardNavigation.SetIsTabStop(this,true);
+            AutomationProperties.SetName(this, "查看 " + fav.Symbol + " 详情");
+            KeyDown += (s,e) => {
+                if (IsKeyboardFocused && (e.Key==Key.Enter || e.Key==Key.Space)) { ExpandRequested(FavoriteId,false); e.Handled=true; }
             };
-            _pinButton = new ActionBorder
-            {
-                Width = 132, Height = 30, CornerRadius = new CornerRadius(6), BorderThickness = new Thickness(1),
-                Child = _pinContent, VerticalAlignment = VerticalAlignment.Center,
-                ToolTip = "固定到任务栏：让该行情一直显示在任务栏"
-            };
-            AutomationProperties.SetName(_pinButton, "固定到任务栏 " + fav.Name);
-            _pinButton.MouseEnter += (s, e) => { _pinHover = true; StylePin(); };
-            _pinButton.MouseLeave += (s, e) => { _pinHover = false; StylePin(); };
-            _pinButton.Activated += () => { var h = PinRequested; if (h != null) h(FavoriteId); };
-            Grid.SetColumn(_pinButton, 4);
-            grid.Children.Add(_pinButton);
+            var name = Ui.Txt(RowVisuals.Code(fav),15,Palette.Ink,true,true);
+            name.MaxWidth = narrow ? 92 : 142;
+            var labels = new StackPanel { VerticalAlignment=VerticalAlignment.Center, Margin=new Thickness(0,0,6,0) };
+            labels.Children.Add(Ui.Line(name,RowVisuals.Tag(fav)));
+            string unit = fav.Source==Catalog.SrcOkx ? " · " + fav.Symbol.Split('-').ElementAtOrDefault(1) : "";
+            _description = (fav.Name == RowVisuals.Code(fav) ? (fav.Source == Catalog.SrcOkx ? "OKX" : fav.Market) : fav.Name) + unit;
+            _subtitle=Ui.Txt(_description,12,Palette.Muted);
+            _subtitle.Margin=new Thickness(0,2,0,0);
+            labels.Children.Add(_subtitle);
 
-            var removeIcon = Ui.Icon(IconData.Trash, 13.5, Palette.B("#857D6E"));
-            _removeIconPath = (System.Windows.Shapes.Path)((Viewbox)removeIcon).Child;
-            _removeButton = new ActionBorder
-            {
-                Width = 28, Height = 28, CornerRadius = new CornerRadius(4), Background = Brushes.Transparent,
-                Child = removeIcon, VerticalAlignment = VerticalAlignment.Center, ToolTip = "从自选移除",
-                Opacity = 0.7, Margin = new Thickness(0, 0, 4, 0)
-            };
-            AutomationProperties.SetName(_removeButton, "从自选移除 " + fav.Name);
-            _removeButton.MouseEnter += (s, e) => { _removeButton.Background = Palette.B("#F0DDD7"); _removeButton.Opacity = 1; _removeIconPath.Fill = Palette.Up; };
-            _removeButton.MouseLeave += (s, e) => { _removeButton.Background = Brushes.Transparent; _removeButton.Opacity = 0.7; _removeIconPath.Fill = Palette.B("#857D6E"); };
-            _removeButton.Activated += () => { var h = RemoveRequested; if (h != null) h(FavoriteId); };
-            Grid.SetColumn(_removeButton, 5);
-            grid.Children.Add(_removeButton);
-            Child = grid;
-
-            MouseEnter += (s, e) => { _hover = true; StyleSurface(); };
-            MouseLeave += (s, e) => { _hover = false; StyleSurface(); };
+            _spark = new PriceChart(fav,false) { Margin = new Thickness(8,0,8,0), VerticalAlignment=VerticalAlignment.Center };
+            _spark.ToolTip = "最近最多 60 根分钟线的收盘价 · 颜色按首尾价变化";
+            var stack=new StackPanel { VerticalAlignment=VerticalAlignment.Center };
+            _price=Ui.Txt("—",16.5,Palette.Ink,true,true);
+            _price.TextAlignment=TextAlignment.Right;
+            _amount=Ui.Txt("",12.5,Palette.Muted,false,true);
+            _amount.TextAlignment=TextAlignment.Right;
+            stack.Children.Add(_price);
+            stack.Children.Add(_amount);
+            _change=Ui.Txt("—",13.5,Palette.Flat,true,true);
+            _change.HorizontalAlignment=HorizontalAlignment.Center;
+            _pill=Ui.Box(_change,Palette.PanelRaised,6,new Thickness(3,0,3,0));
+            _pill.Width=narrow ? 80 : 86;
+            _pill.Height=30;
+            _pill.VerticalAlignment=VerticalAlignment.Center;
+            bool armed=fav.Alerts!=null && fav.Alerts.Any();
+            var bell=Ui.Tool(IconData.Bell,(armed?"修改":"设置")+"提醒和分组 "+fav.Name,
+                ()=>ExpandRequested(FavoriteId,true),armed ? Palette.Warn : Palette.Dim,15);
+            var star=Ui.Tool(pin>=0?IconData.Star:IconData.OutlineStar,
+                (pin>=0?"取消固定到任务栏 ":"固定到任务栏 ")+fav.Name,
+                ()=>PinRequested(FavoriteId),pin>=0?Palette.Warn:Palette.Dim,17);
+            _more=Ui.Tool(IconData.More,"更多操作 "+fav.Name,ShowOptions,Palette.Dim,16);
+            var tools=Ui.Line(bell,star,_more);
+            tools.HorizontalAlignment=HorizontalAlignment.Center;
+            Child = RowVisuals.Table(narrow,labels,_spark,stack,_pill,tools);
+            MouseEnter += (s,e)=>StyleSurface();
+            MouseLeave += (s,e)=>StyleSurface();
+            IsKeyboardFocusWithinChanged += (s,e)=>StyleSurface();
             StyleSurface();
-            StylePin();
-            SetQuote(quote, error);
         }
 
-        private static ActionBorder MakeOrderButton(string icon, bool enabled, string automationName, string tip)
+        private void ShowOptions()
         {
-            var button = new ActionBorder
-            {
-                Width = 22, Height = 27, CornerRadius = new CornerRadius(4), Background = Brushes.Transparent,
-                Child = Ui.Icon(icon, 12, enabled ? Palette.InkSoft : Palette.Dim),
-                IsEnabled = enabled, Opacity = enabled ? 1.0 : 0.28, ToolTip = tip
-            };
-            button.Cursor = enabled ? Cursors.Hand : Cursors.Arrow;
-            AutomationProperties.SetName(button, automationName);
-            button.MouseEnter += (s, e) => { if (enabled) button.Background = Palette.B("#EAE1D0"); };
-            button.MouseLeave += (s, e) => { if (enabled) button.Background = Brushes.Transparent; };
-            return button;
+            var commands = new System.Collections.Generic.List<string> { "查看行情详情", "提醒与分组" };
+            if (_left) commands.Add("任务栏左移");
+            if (_right) commands.Add("任务栏右移");
+            commands.Add("从自选移除");
+            RowVisuals.Menu(_more, commands.ToArray(), i => {
+                switch(commands[i])
+                {
+                    case "任务栏左移": MoveRequested(FavoriteId,-1); break;
+                    case "任务栏右移": MoveRequested(FavoriteId,1); break;
+                    case "从自选移除": RemoveRequested(FavoriteId); break;
+                    default: ExpandRequested(FavoriteId,i==1); break;
+                }
+            });
         }
 
-        public void SetLast(bool last)
+        public void Refresh(Quote q, string error, Candle[] bars, DateTime now)
         {
-            BorderThickness = last ? new Thickness(0) : new Thickness(0, 0, 0, 1);
-        }
-
-        public void SetQuote(Quote q, string error)
-        {
-            string state = q == null ? "" : (q.MarketState ?? "");
-            string tail = error != null ? " · 更新重试中" : (q == null ? " · 加载中…" : (state.Length > 0 ? " · " + state : ""));
-            _subtitle.Text = _fav.Symbol + " · " + _fav.Market + tail;
-            _subtitle.Foreground = error != null ? Palette.Warn : Palette.Muted;
-            if (q == null)
-            {
-                _price.Text = "…";
-                _price.Foreground = Palette.Muted;
-                _change.Text = error != null ? "暂时无法获取" : "正在获取实时报价";
-                _change.Foreground = error != null ? Palette.Warn : Palette.Flat;
-                return;
-            }
-            _price.Text = Fmt.Price(q.Price, _fav);
-            _price.Foreground = Palette.Ink;
-            if (q.HasChange)
-            {
-                _change.Text = Fmt.Pct(q) + "    " + Fmt.AbsChange(q, _fav);
-                _change.Foreground = Fmt.ChangeColor(q);
-            }
-            else
-            {
-                _change.Text = "涨跌 —";
-                _change.Foreground = Palette.Flat;
-            }
-        }
-
-        public void SetPinned(bool pinned)
-        {
-            _pinned = pinned;
-            StylePin();
+            string issue = QuoteHealth.Problem(q,error,now);
+            bool stale=issue!=null;
+            string state=q==null?"连接中":q.MarketState;
+            string note=issue ?? (state=="交易中" || state=="24/7 交易" ? "" : state);
+            _subtitle.Text=stale ? issue+" · "+_description : _description + (string.IsNullOrEmpty(note)?"":" · "+note);
+            _subtitle.Foreground=stale ? Palette.Warn : Palette.Muted;
+            _price.Text=q==null?"—":Fmt.Price(q.Price,_fav);
+            _price.FontSize=_price.Text.Length>12 ? 13 : 16.5;
+            _price.Foreground=stale?Palette.Muted:Palette.Ink;
+            _amount.Text=stale ? (q==null?"暂无报价":Fmt.TimeLocal(q.ReceivedAtUtc)+" 接收") :
+                (q==null || !q.HasChange ? "" : Fmt.AbsChange(q,_fav));
+            _amount.Foreground=stale?Palette.Warn:Fmt.ChangeColor(q);
+            _change.Text=issue ?? Fmt.BandChange(q);
+            _change.FontSize=_change.Text.Length>8 ? 11.5 : 13.5;
+            _change.Foreground=stale ? Palette.Warn : Fmt.ChangeColor(q);
+            _pill.Background = _change.Foreground==Palette.Up ? Palette.UpSoft :
+                _change.Foreground==Palette.Down ? Palette.DownSoft : Palette.PanelRaised;
+            _spark.Set(bars,stale);
+            ToolTip = _fav.Symbol + " · " + _fav.Market + (string.IsNullOrEmpty(_fav.Group)?"":" · "+_fav.Group)
+                + (error==null?"":"\n"+error) + "\n点击查看详情 · 上下拖动排序";
         }
 
         private void StyleSurface()
         {
-            if (_flash)
-            {
-                Background = Palette.B("#EEE2C7");
-                BorderBrush = Palette.B("#C4AD7D");
-            }
-            else if (_hover)
-            {
-                Background = Palette.B("#F1EADD");
-                BorderBrush = Palette.B("#DED4C2");
-            }
-            else
-            {
-                Background = Brushes.Transparent;
-                BorderBrush = Palette.LineSoft;
-            }
+            Background = _flash ? Palette.PanelDeep : IsMouseOver || IsKeyboardFocusWithin ? Palette.PanelHover : Brushes.Transparent;
         }
 
         public void FlashHighlight()
         {
-            _flash = true;
-            StyleSurface();
-            if (_flashTimer != null) { _flashTimer.Stop(); _flashTimer = null; }
-            _flashTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(1800) };
-            _flashTimer.Tick += (s, e) =>
-            {
-                _flashTimer.Stop();
-                _flash = false;
-                StyleSurface();
-            };
-            _flashTimer.Start();
-            BringIntoView();
-        }
-
-        private void StylePin()
-        {
-            _pinContent.Children.Clear();
-            Brush fg, bg, border;
-            string text;
-            if (_pinned)
-            {
-                fg = Palette.OnInverse;
-                bg = _pinHover ? Palette.B("#354940") : Palette.Inverse;
-                border = bg;
-                text = "已在任务栏 · 取消";
-                _pinButton.ToolTip = "已固定到任务栏 · 点击取消，不再显示在任务栏";
-                _pinContent.Children.Add(Ui.Icon(IconData.Check, 11, fg));
-            }
-            else
-            {
-                fg = Palette.B("#5F4927");
-                bg = _pinHover ? Palette.B("#E8DAC0") : Palette.B("#F1E8D6");
-                border = _pinHover ? Palette.B("#A88954") : Palette.B("#C8B28C");
-                text = "固定到任务栏";
-                _pinButton.ToolTip = "固定到任务栏 · 让该行情一直显示在任务栏";
-                _pinContent.Children.Add(Ui.Icon(IconData.Pin, 11.5, Palette.AccentDeep));
-            }
-            var label = Ui.Txt(text, 11.0, fg, true);
-            label.Margin = new Thickness(3.5, 0, 0, 0);
-            _pinContent.Children.Add(label);
-            _pinButton.Background = bg;
-            _pinButton.BorderBrush = border;
-            AutomationProperties.SetName(_pinButton, (_pinned ? "取消固定到任务栏 " : "固定到任务栏 ") + _fav.Name);
+            _flash=true; StyleSurface(); BringIntoView();
+            var timer=new DispatcherTimer { Interval=TimeSpan.FromMilliseconds(1100) };
+            timer.Tick += (s,e)=>{ timer.Stop(); _flash=false; StyleSurface(); };
+            timer.Start();
         }
     }
 
-    /// <summary>A search result with an explicit add button (clicking anywhere on the row also adds).</summary>
     internal sealed class SearchResultRow : ActionBorder
     {
-        private readonly ActionBorder _addButton;
-        private readonly TextBlock _addText;
-        private bool _added;
-        private bool _hover;
-        private bool _buttonHover;
-        private readonly Action<SearchCandidate> _onClick;
-
-        public SearchResultRow(SearchCandidate candidate, bool alreadyAdded, Action<SearchCandidate> onClick)
+        public SearchResultRow(SearchCandidate c, bool added, Action<SearchCandidate> choose)
         {
-            _onClick = onClick;
-            _added = alreadyAdded;
-            Height = 58; Margin = new Thickness(0); CornerRadius = new CornerRadius(0);
-            BorderThickness = new Thickness(0, 0, 0, 1); BorderBrush = Palette.LineSoft;
-            Background = Brushes.Transparent; UseLayoutRounding = true;
-            var fav = candidate.Favorite;
-            var grid = new Grid();
-            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-            var badge = RowVisuals.Badge(fav);
-            badge.Margin = new Thickness(12, 0, 8, 0);
-            Grid.SetColumn(badge, 0);
-            grid.Children.Add(badge);
-            var names = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
-            var name = Ui.Txt(fav.Name, 13.8, Palette.Ink, true);
-            names.Children.Add(name);
-            var desc = Ui.Txt(candidate.Description, 10.4, Palette.Muted, false);
-            desc.Margin = new Thickness(0, 3.5, 12, 0);
-            desc.TextTrimming = TextTrimming.CharacterEllipsis;
-            names.Children.Add(desc);
-            Grid.SetColumn(names, 1);
-            grid.Children.Add(names);
-            _addText = Ui.Txt(alreadyAdded ? "✓ 已自选" : "＋ 添加", 11.1, Palette.OnInverse, true);
-            _addButton = new ActionBorder
-            {
-                Width = 80, Height = 30, CornerRadius = new CornerRadius(6), BorderThickness = new Thickness(1),
-                Child = _addText, Margin = new Thickness(0, 0, 10, 0), VerticalAlignment = VerticalAlignment.Center
-            };
-            AutomationProperties.SetName(_addButton, alreadyAdded ? "已自选 " + fav.Name : "添加 " + fav.Name);
-            _addButton.MouseEnter += (s, e) => { _buttonHover = true; StyleButton(); };
-            _addButton.MouseLeave += (s, e) => { _buttonHover = false; StyleButton(); };
-            _addButton.Activated += () => onClick(candidate);
-            Grid.SetColumn(_addButton, 2);
-            grid.Children.Add(_addButton);
-            Child = grid;
-            StyleButton();
-            StyleSurface();
-            MouseEnter += (s, e) => { _hover = true; StyleSurface(); };
-            MouseLeave += (s, e) => { _hover = false; StyleSurface(); };
-            Activated += () => _onClick(candidate);
-            AutomationProperties.SetName(this, alreadyAdded ? "已自选 " + fav.Name : "添加 " + fav.Name + "，" + candidate.Description);
+            Height=58;
+            BorderBrush=Palette.LineSoft;
+            BorderThickness=new Thickness(0,0,0,1);
+            Background=Brushes.Transparent;
+            var f=c.Favorite;
+            var title=Ui.Txt(RowVisuals.Code(f),14.5,Palette.Ink,true,true);
+            title.MaxWidth=160;
+            var label = Ui.Txt(f.Name,13,Palette.InkSoft);
+            label.Margin=new Thickness(10,0,0,0);
+            label.MaxWidth=270;
+            var names=new StackPanel { VerticalAlignment=VerticalAlignment.Center,Margin=new Thickness(12,0,8,0) };
+            names.Children.Add(Ui.Line(title,RowVisuals.Tag(f),label));
+            names.Children.Add(Ui.Txt(c.Description,12,Palette.Muted));
+            var btn=Ui.Txt(added?"已自选":"＋ 添加",12,added?Palette.Muted:Palette.AccentDeep,true);
+            btn.Margin=new Thickness(12,0,18,0);
+            Child=Ui.Columns(new double[]{-1,0}, names,btn);
+            Activated+=()=>choose(c);
+            Ui.Hover(this,h=>Background=h?Palette.PanelHover:Brushes.Transparent);
+            AutomationProperties.SetName(this,(added?"已自选 ":"添加 ")+c.Description);
         }
-
-        public void SetLast(bool last)
-        {
-            BorderThickness = last ? new Thickness(0) : new Thickness(0, 0, 0, 1);
-        }
-
-        private void StyleSurface()
-        {
-            if (_hover)
-            {
-                Background = Palette.B("#F2EBDE");
-                BorderBrush = Palette.B("#DED3C1");
-            }
-            else
-            {
-                Background = Brushes.Transparent;
-                BorderBrush = Palette.LineSoft;
-            }
-        }
-
-        private void StyleButton()
-        {
-            if (_added)
-            {
-                _addButton.Background = _buttonHover ? Palette.B("#E7DFD1") : Palette.B("#EFE8DB");
-                _addButton.BorderBrush = Palette.B("#D4C9B6");
-                _addText.Foreground = Palette.Muted;
-            }
-            else
-            {
-                _addButton.Background = _buttonHover ? Palette.B("#354940") : Palette.Inverse;
-                _addButton.BorderBrush = _buttonHover ? Palette.B("#354940") : Palette.Inverse;
-                _addText.Foreground = Palette.OnInverse;
-            }
-        }
+        public void SetLast(bool last) { if (last) BorderThickness=new Thickness(0); }
     }
 }

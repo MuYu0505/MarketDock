@@ -26,11 +26,13 @@ namespace MarketDock
                 catch { }
                 return 0;
             }
+            bool autoStart = args != null && Array.IndexOf(args, "--autostart") >= 0;
             bool isNew;
             using (var mutex = new Mutex(true, MutexName, out isNew))
             {
                 if (!isNew)
                 {
+                    if (autoStart) return 0;
                     try
                     {
                         using (var existing = EventWaitHandle.OpenExisting(ShowEventName))
@@ -46,7 +48,7 @@ namespace MarketDock
                     Thread.CurrentThread.CurrentCulture = culture;
                     Thread.CurrentThread.CurrentUICulture = culture;
                     var app = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
-                    var controller = new AppController(app);
+                    var controller = new AppController(app, !autoStart);
                     app.Run();
                     controller.Dispose();
                 }

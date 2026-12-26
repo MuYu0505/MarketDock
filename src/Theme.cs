@@ -12,75 +12,68 @@ namespace MarketDock
 {
     internal static class Palette
     {
-        // Declared first: the brush fields below call B() during static initialization.
-        private static readonly Dictionary<string, SolidColorBrush> Cache = new Dictionary<string, SolidColorBrush>();
-        // Editorial desk theme: warm paper, dark ink, muted brass. No neon, no glossy gradients.
-        public static readonly Brush Ink = B("#232820");
-        public static readonly Brush InkSoft = B("#41453B");
-        public static readonly Brush Muted = B("#6E695B");
-        public static readonly Brush Dim = B("#8E8676");
-        public static readonly Brush Accent = B("#9A7A43");
-        public static readonly Brush AccentDeep = B("#7D6131");
-        public static readonly Brush AccentText = B("#FBF7EE");
-        public static readonly Brush Blue = B("#3F6178");
-        public static readonly Brush Up = B("#B34347");
-        public static readonly Brush Down = B("#1C735E");
-        public static readonly Brush Flat = B("#817B6D");
-        public static readonly Brush Warn = B("#956124");
-        public static readonly Brush Paper = B("#F2EDE2");
-        public static readonly Brush PaperBright = B("#FBF7EF");
-        public static readonly Brush Panel = B("#FBF8F1");
-        public static readonly Brush PanelRaised = B("#F5F0E6");
-        public static readonly Brush PanelHover = B("#F0E9DB");
-        public static readonly Brush PanelDeep = B("#EAE3D5");
-        public static readonly Brush Line = B("#D9CEBC");
-        public static readonly Brush LineSoft = B("#E9E1D3");
-        public static readonly Brush Inverse = B("#25332E");
-        public static readonly Brush InverseHover = B("#354940");
-        public static readonly Brush OnInverse = B("#F8F2E5");
-        public static SolidColorBrush B(string hex)
+        private static readonly List<Action<bool>> Changes = new List<Action<bool>>();
+        private static Brush Tone(string dark, string light)
         {
-            SolidColorBrush cached;
-            lock (Cache) { if (Cache.TryGetValue(hex, out cached)) return cached; }
-            var c = (Color)ColorConverter.ConvertFromString(hex);
-            var b = new SolidColorBrush(c);
-            b.Freeze();
-            lock (Cache) Cache[hex] = b;
-            return b;
+            var a = (Color)ColorConverter.ConvertFromString("#" + dark);
+            var b = (Color)ColorConverter.ConvertFromString("#" + light);
+            var brush = new SolidColorBrush(a);
+            Changes.Add(isLight => brush.Color = isLight ? b : a);
+            return brush;
         }
-
-        public static LinearGradientBrush Gradient(string a, string b, double angle)
+        public static void SetLight(bool light)
         {
-            var g = new LinearGradientBrush((Color)ColorConverter.ConvertFromString(a), (Color)ColorConverter.ConvertFromString(b), angle);
-            g.Freeze();
-            return g;
+            foreach (var change in Changes) change(light);
         }
+        public static readonly Brush Ink = Tone("EDF3FC", "172134");
+        public static readonly Brush InkSoft = Tone("C3CDDE", "35445E");
+        public static readonly Brush Muted = Tone("9BAAC2", "566781");
+        public static readonly Brush Dim = Tone("8697B1", "657590");
+        public static readonly Brush Accent = Tone("709EFF", "345FE0");
+        public static readonly Brush AccentDeep = Tone("92B4FF", "2E56CD");
+        public static readonly Brush Up = Tone("FF7886", "C12C46");
+        public static readonly Brush Down = Tone("32D6AE", "008568");
+        public static readonly Brush UpSoft = Tone("392532", "FFECEF");
+        public static readonly Brush DownSoft = Tone("103930", "DDF7EF");
+        public static readonly Brush Flat = Tone("9EAFC8", "697A94");
+        public static readonly Brush Warn = Tone("F3BB65", "AC6501");
+        public static readonly Brush Paper = Tone("121925", "FFFFFF");
+        public static readonly Brush PaperBright = Tone("1C2636", "F4F7FB");
+        public static readonly Brush Panel = Tone("121925", "FFFFFF");
+        public static readonly Brush PanelRaised = Tone("182232", "F5F8FC");
+        public static readonly Brush PanelHover = Tone("202D42", "EEF4FF");
+        public static readonly Brush PanelDeep = Tone("202F4F", "E6EFFE");
+        public static readonly Brush Line = Tone("2D3B50", "D7E0ED");
+        public static readonly Brush LineSoft = Tone("232F41", "E7EDF5");
+        public static readonly Brush Inverse = Tone("3967EB", "325FDE");
+        public static readonly Brush InverseHover = Tone("507FF8", "244DC3");
+        public static readonly Brush OnInverse = Tone("FFFFFF", "FFFFFF");
+        public static readonly Brush Violet = Tone("C0A4FF", "7342BE");
+        public static readonly Brush VioletSoft = Tone("302944", "F1EBFF");
     }
 
     internal static class Fonts
     {
         public static readonly FontFamily Ui = new FontFamily("Microsoft YaHei UI, Segoe UI");
-        public static readonly FontFamily Numeric = new FontFamily("Consolas, Microsoft YaHei UI, Segoe UI");
-        public static readonly FontFamily Latin = new FontFamily("Segoe UI, Microsoft YaHei UI");
-        public static readonly FontFamily Serif = new FontFamily("Georgia, Times New Roman");
+        public static readonly FontFamily Numeric = new FontFamily("Segoe UI, Microsoft YaHei UI");
     }
 
     internal static class IconData
     {
+        public const string Bell = "M12 1 A2 2 0 0 0 10 3 C6 4 5 7 5 10 L5 14 3 17 3 19 21 19 21 17 19 14 19 10 C19 7 18 4 14 3 A2 2 0 0 0 12 1 Z M12 5 C16 5 17 8 17 10 L17 15 18.4 17 5.6 17 7 15 7 10 C7 8 8 5 12 5 Z M9 20 A3 3 0 0 0 15 20 Z";
+        public const string Star = "M12,1 L15.3,8 23,9 17.4,14.6 18.8,22.3 12,18.6 5.2,22.3 6.6,14.6 1,9 8.7,8 Z";
+        public const string OutlineStar = Star + " M12,5.6 L14,9.8 18.8,10.5 15.2,14 16.1,18.6 12,16.4 7.9,18.6 8.8,14 5.2,10.5 10,9.8 Z";
+        public const string Moon = "M10 2 A10 10 0 1 0 22 14 A9 9 0 0 1 10 2 Z";
+        public const string Sun = "M12,6 A6,6 0 1 1 11.99,6Z M11,0h2v4h-2Z M11,20h2v4h-2Z M0,11h4v2h-4Z M20,11h4v2h-4Z M3,4L4,3 7,6 6,7Z M17,18L18,17 21,20 20,21Z M3,20L6,17 7,18 4,21Z M17,6L20,3 21,4 18,7Z";
+        public const string More = "M2 12 A2 2 0 1 1 6 12 A2 2 0 1 1 2 12 Z M10 12 A2 2 0 1 1 14 12 A2 2 0 1 1 10 12 Z M18 12 A2 2 0 1 1 22 12 A2 2 0 1 1 18 12 Z";
+        public const string ChevronDown = "M7 9L12 14 17 9 18.5 10.5 12 17 5.5 10.5Z";
         public const string Search = "M9.5,3A6.5,6.5 0 0,1 16,9.5C16,11.11 15.41,12.59 14.44,13.73L14.71,14H15.5L20.5,19L19,20.5L14,15.5V14.71L13.73,14.44C12.59,15.41 11.11,16 9.5,16A6.5,6.5 0 0,1 3,9.5A6.5,6.5 0 0,1 9.5,3M9.5,5C7,5 5,7 5,9.5C5,12 7,14 9.5,14C12,14 14,12 14,9.5C14,7 12,5 9.5,5Z";
-        public const string Plus = "M19,13H13V19H11V13H5V11H11V5H13V11H19V13Z";
         public const string Close = "M19,6.41L17.59,5L12,10.59L6.41,5L5,6.41L10.59,12L5,17.59L6.41,19L12,13.41L17.59,19L19,17.59L13.41,12L19,6.41Z";
         public const string Pin = "M16,12V4H17V2H7V4H8V12L6,14V16H11.2V22H12.8V16H18V14L16,12M14,14H10V4H14V14Z";
         public const string PinFilled = "M16,12V4H17V2H7V4H8V12L6,14V16H11.2V22H12.8V16H18V14L16,12Z";
         public const string Refresh = "M17.65,6.35C16.2,4.9 14.21,4 12,4A8,8 0 0,0 4,12A8,8 0 0,0 12,20C15.73,20 18.84,17.45 19.73,14H17.65C16.83,16.33 14.61,18 12,18A6,6 0 0,1 6,12A6,6 0 0,1 12,6C13.66,6 15.14,6.69 16.22,7.78L13,11H20V4L17.65,6.35Z";
-        public const string Trash = "M19,4H15.5L14.5,3H9.5L8.5,4H5V6H19M6,19A2,2 0 0,0 8,21H16A2,2 0 0,0 18,19V7H6V19M8,9H10V19H8V9M14,9H16V19H14V9Z";
-        public const string Check = "M21,7L9,19L3.5,13.5L4.91,12.09L9,16.17L19.59,5.59L21,7Z";
-        public const string Chart = "M3,3V21H21V19H5V3H3M7,13L10,10L13,13L18,8L19.5,9.5L13,16L10,13L8,15L7,13Z";
         public const string Trend = "M3.5,18.5L9.5,12.5L13.5,16.5L20.5,8.5L16,8.5V6.5H24V14.5H22V10L14,19L10,15L5,21L3.5,18.5Z";
-        public const string Chevron = "M8.59,16.59L13.17,12L8.59,7.41L10,6L16,12L10,18L8.59,16.59Z";
-        public const string ChevronLeft = "M15.41,7.41L14,6L8,12L14,18L15.41,16.59L10.83,12L15.41,7.41Z";
         public const string ChevronUp = "M7.41,15.41L12,10.83L16.59,15.41L18,14L12,8L6,14L7.41,15.41Z";
-        public const string Globe = "M12,2A10,10 0 0,0 2,12A10,10 0 0,0 12,22A10,10 0 0,0 22,12A10,10 0 0,0 12,2M11,19.93C8.83,19.69 7.12,17.99 6.75,16H9V14H6.07C6.03,13.67 6,13.34 6,13V11H9V9H6.37C6.55,8.39 6.83,7.81 7.2,7.3L8.7,8.8L10.1,7.4L8.6,5.9C9.6,5.34 10.75,5.03 12,5.03C13.25,5.03 14.4,5.34 15.4,5.9L13.9,7.4L15.3,8.8L16.8,7.3C17.17,7.81 17.45,8.39 17.63,9H15V11H18V13C18,13.34 17.97,13.67 17.93,14H15V16H17.25C16.88,17.99 15.17,19.69 13,19.93V16H11V19.93Z";
     }
 
     internal static class Ui
@@ -97,6 +90,7 @@ namespace MarketDock
                 VerticalAlignment = VerticalAlignment.Center,
                 TextTrimming = TextTrimming.CharacterEllipsis
             };
+            if (numeric) System.Windows.Documents.Typography.SetNumeralAlignment(t, FontNumeralAlignment.Tabular);
             TextOptions.SetTextFormattingMode(t, TextFormattingMode.Display);
             TextOptions.SetTextRenderingMode(t, TextRenderingMode.Grayscale);
             return t;
@@ -127,6 +121,58 @@ namespace MarketDock
             };
         }
 
+        public static ActionBorder Button(UIElement child, string tip, Action click, bool primary = false)
+        {
+            var b = new ActionBorder {
+                CornerRadius = new CornerRadius(7), Height = 32, Background = primary ? Palette.Inverse : Brushes.Transparent,
+                Child = child, ToolTip = tip, VerticalAlignment = VerticalAlignment.Center, Padding = new Thickness(8,0,8,0)
+            };
+            AutomationProperties.SetName(b, tip);
+            b.Activated += click;
+            Hover(b, h => b.Background = primary ? (h ? Palette.InverseHover : Palette.Inverse)
+                                                : (h ? Palette.PanelHover : Brushes.Transparent));
+            return b;
+        }
+        public static ActionBorder Tool(string icon, string tip, Action click, Brush fg = null, double size = 16)
+        {
+            var b = Button(Icon(icon, size, fg ?? Palette.Muted), tip, click);
+            b.Width = 32;
+            b.Padding = new Thickness(0);
+            return b;
+        }
+        public static ActionBorder LabelButton(string text, Action click, bool primary = false)
+        {
+            var t = Txt(text, 12.5, primary ? Palette.OnInverse : Palette.InkSoft, true);
+            t.HorizontalAlignment = HorizontalAlignment.Center;
+            return Button(t, text, click, primary);
+        }
+        public static StackPanel Line(params UIElement[] items)
+        {
+            var sp = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+            foreach (var item in items) sp.Children.Add(item);
+            return sp;
+        }
+        public static Grid Columns(double[] widths, params UIElement[] items)
+        {
+            var grid = new Grid();
+            foreach (double w in widths)
+                grid.ColumnDefinitions.Add(new ColumnDefinition { Width = w == 0 ? GridLength.Auto :
+                    (w < 0 ? new GridLength(-w, GridUnitType.Star) : new GridLength(w)) });
+            for (int i = 0; i < items.Length; i++) { Grid.SetColumn(items[i], i); grid.Children.Add(items[i]); }
+            return grid;
+        }
+        public static TextBox Input(string name, string value)
+        {
+            var field = new TextBox {
+                FontFamily = Fonts.Ui, FontSize = 13, Foreground = Palette.Ink, CaretBrush = Palette.Ink,
+                VerticalContentAlignment = VerticalAlignment.Center, Text = value ?? "", Padding = new Thickness(6,0,6,0),
+                BorderThickness = new Thickness(1), Background = Palette.PaperBright, BorderBrush = Palette.Line,
+                Height = 32, MaxLength = 24
+            };
+            AutomationProperties.SetName(field, name);
+            SpellCheck.SetIsEnabled(field, false);
+            return field;
+        }
         public static void Clickable(FrameworkElement element, Action onClick)
         {
             var actionBorder = element as ActionBorder;
@@ -151,29 +197,12 @@ namespace MarketDock
             element.MouseLeave += (s, e) => changed(false);
         }
 
-        public static ScaleTransform Scale(UIElement element, double initial)
-        {
-            var scale = new ScaleTransform(initial, initial);
-            element.RenderTransformOrigin = new Point(0.5, 0.5);
-            element.RenderTransform = scale;
-            return scale;
-        }
-
         public static System.Windows.Media.Effects.DropShadowEffect Shadow(double blur, double opacity, double depth, double direction = 270)
         {
             return new System.Windows.Media.Effects.DropShadowEffect
             {
                 BlurRadius = blur, Opacity = opacity, ShadowDepth = depth, Direction = direction,
                 Color = Colors.Black, RenderingBias = System.Windows.Media.Effects.RenderingBias.Performance
-            };
-        }
-
-        public static System.Windows.Media.Effects.DropShadowEffect WarmShadow(double blur, double opacity, double depth)
-        {
-            return new System.Windows.Media.Effects.DropShadowEffect
-            {
-                BlurRadius = blur, Opacity = opacity, ShadowDepth = depth, Direction = 270,
-                Color = (Color)ColorConverter.ConvertFromString("#2A2014"), RenderingBias = System.Windows.Media.Effects.RenderingBias.Performance
             };
         }
 
@@ -201,7 +230,7 @@ namespace MarketDock
         public static string Price(double price, FavoriteItem f)
         {
             if (double.IsNaN(price) || double.IsInfinity(price)) return "—";
-            int d = f.Decimals < 0 || f.Decimals > 8 ? 2 : f.Decimals;
+            int d = f.Decimals < 0 || f.Decimals > 10 ? 2 : f.Decimals;
             string n = price.ToString("N" + d, Inv);
             if (Prefixed(f)) return "$" + n;
             return n;
@@ -219,22 +248,22 @@ namespace MarketDock
         public static string BandChange(Quote q)
         {
             if (q == null || !q.HasChange || double.IsNaN(q.ChangePct)) return "—";
-            if (Math.Abs(q.ChangePct) < 0.0005) return "0.00%";
+            if (Math.Abs(q.ChangePct) < 0.005) return "0.00%";
             return (q.ChangePct > 0 ? "+" : "−") + Math.Abs(q.ChangePct).ToString("0.00", Inv) + "%";
         }
 
         public static string Pct(Quote q)
         {
             if (q == null || !q.HasChange || double.IsNaN(q.ChangePct)) return "涨跌 —";
-            if (Math.Abs(q.ChangePct) < 0.0005) return "0.00%";
+            if (Math.Abs(q.ChangePct) < 0.005) return "0.00%";
             return (q.ChangePct > 0 ? "+" : "−") + Math.Abs(q.ChangePct).ToString("0.00", Inv) + "%";
         }
 
         public static string AbsChange(Quote q, FavoriteItem f)
         {
             if (q == null || !q.HasChange || double.IsNaN(q.ChangeAbs)) return "";
-            if (Math.Abs(q.ChangeAbs) < 0.000005) return "0.00";
-            int d = f.Decimals < 0 || f.Decimals > 6 ? 2 : f.Decimals;
+            if (q.ChangeAbs == 0) return "0.00";
+            int d = f.Decimals < 0 || f.Decimals > 10 ? 2 : f.Decimals;
             string sign = q.ChangeAbs > 0 ? "+" : "−";
             string n = Math.Abs(q.ChangeAbs).ToString("N" + d, Inv);
             return sign + (Prefixed(f) ? "$" : "") + n;
@@ -242,7 +271,7 @@ namespace MarketDock
 
         public static Brush ChangeColor(Quote q)
         {
-            if (q == null || !q.HasChange || double.IsNaN(q.ChangePct) || Math.Abs(q.ChangePct) < 0.0005) return Palette.Flat;
+            if (q == null || !q.HasChange || double.IsNaN(q.ChangePct) || Math.Abs(q.ChangePct) < 0.005) return Palette.Flat;
             return q.ChangePct > 0 ? Palette.Up : Palette.Down;
         }
 

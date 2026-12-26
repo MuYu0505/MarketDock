@@ -143,7 +143,7 @@ namespace MarketDock
         [DllImport("ntdll.dll")]
         private static extern int RtlGetVersion(ref RTL_OSVERSIONINFOEXW versionInfo);
 
-        private static int _lastButtonsRight;
+
 
         private static Version GetRealOsVersion()
         {
@@ -269,7 +269,7 @@ namespace MarketDock
                 return m;
             }
 
-            m.Usable = m.AppButtonsDetected && m.AvailableWidth >= 220;
+            m.Usable = m.AppButtonsDetected && m.AvailableWidth >= 160;
             if (m.Usable)
             {
                 m.Mode = "docked";
@@ -388,18 +388,9 @@ namespace MarketDock
                     }
                 }
             }
-            catch
-            {
-                // If UI Automation is busy, reuse the last known safe boundary rather than
-                // covering any application buttons.
-            }
-            if (maxRight >= listLeft)
-            {
-                _lastButtonsRight = maxRight;
-                return maxRight;
-            }
-            if (_lastButtonsRight > rebarRect.Left) return _lastButtonsRight;
-            return Math.Min(rebarRect.Left + 480, trayLeft - 260);
+            catch { }
+            // Never guess how much space Explorer needs when its UI tree is unavailable.
+            return maxRight >= listLeft ? maxRight : -1;
         }
     }
 }

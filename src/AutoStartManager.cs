@@ -68,12 +68,16 @@ namespace MarketDock
         private readonly ToolStripMenuItem _refreshItem;
         private readonly ToolStripMenuItem _diagnosticsItem;
         private readonly ToolStripMenuItem _openItem;
+        private readonly ToolStripMenuItem _floatingItem;
+        private readonly ToolStripMenuItem _compactItem;
         private bool _disposed;
         private bool _syncing;
 
         public event Action ShowPanelRequested;
         public event Action RefreshRequested;
         public event Action DiagnosticsRequested;
+        public event Action ToggleCompact;
+        public event Action ToggleFloating;
         public event Action<bool> AutoStartRequested;
         public event Action HelpRequested;
         public event Action ExitRequested;
@@ -101,13 +105,18 @@ namespace MarketDock
                     if (handler != null) handler(_autoStartItem.Checked);
                 }
             };
+            _floatingItem = new ToolStripMenuItem("桌面悬浮模式");
+            _floatingItem.Click += (s,e)=>Raise(ToggleFloating);
+            _compactItem = new ToolStripMenuItem("紧凑行情条");
+            _compactItem.Click += (s,e)=>Raise(ToggleCompact);
             var helpItem = new ToolStripMenuItem("查看使用说明");
             helpItem.Click += (s, e) => Raise(HelpRequested);
             var exitItem = new ToolStripMenuItem("退出行情条");
             exitItem.Click += (s, e) => Raise(ExitRequested);
             _menu.Items.AddRange(new ToolStripItem[]
             {
-                _openItem, new ToolStripSeparator(), _refreshItem, _diagnosticsItem, _autoStartItem,
+                _openItem, new ToolStripSeparator(), _refreshItem, _diagnosticsItem,
+                _floatingItem, _compactItem, _autoStartItem,
                 helpItem, new ToolStripSeparator(), exitItem
             });
             Icon loaded = null;
@@ -129,14 +138,23 @@ namespace MarketDock
             if (handler != null) handler();
         }
 
-        public void UpdateChecks(bool autoStart)
+        public void UpdateChecks(bool autoStart, bool compact, bool floating, string hotkey)
         {
             _syncing = true;
             try
             {
                 _autoStartItem.Checked = autoStart;
+                _floatingItem.Checked = floating;
+                _compactItem.Checked = compact;
+                _openItem.Text = "打开自选行情" + (hotkey==null ? "" : "    " + hotkey);
             }
             finally { _syncing = false; }
+        }
+
+        public void ShowAlert(string message)
+        {
+            try { _notify.ShowBalloonTip(8000,"MarketDock · 行情提醒",message,ToolTipIcon.Info); }
+            catch (Exception ex) { AppLog.Write("Notification error " + ex.Message); }
         }
 
         public void ShowError(string message)

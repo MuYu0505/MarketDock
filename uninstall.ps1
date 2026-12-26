@@ -5,20 +5,27 @@ $installDir = [System.IO.Path]::GetFullPath($InstallDir)
 $expected = [System.IO.Path]::GetFullPath((Join-Path $env:LOCALAPPDATA 'Programs\MarketDock'))
 if ($installDir -ne $expected -and $installDir -notlike '*\MarketDock') { throw '拒绝删除非 MarketDock 安装目录。' }
 $oldExe = Join-Path $installDir 'MarketDock.exe'
-if (Test-Path -LiteralPath $oldExe) {
-    try {
-        Start-Process -FilePath $oldExe -ArgumentList '--exit' -WindowStyle Hidden
-        for ($i = 0; $i -lt 24; $i++) {
-            Start-Sleep -Milliseconds 250
-            if (-not (Get-Process MarketDock -ErrorAction SilentlyContinue)) { break }
-        }
-    } catch { }
+$running = @(Get-Process -Name MarketDock -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $oldExe })
+if ($running.Count -gt 0) {
+    Start-Process -FilePath $oldExe -ArgumentList '--exit' -WindowStyle Hidden -Wait
+    foreach ($instance in $running) {
+        if (-not $instance.WaitForExit(8000)) { throw '旧版未正常退出，已停止卸载。' }
+    }
 }
-Get-Process MarketDock -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
-Start-Sleep -Milliseconds 500
-Remove-ItemProperty -Path 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run' -Name 'MarketDock' -ErrorAction SilentlyContinue
-$shortcut = Join-Path ([Environment]::GetFolderPath('Programs')) '行情条 MarketDock.lnk'
-if (Test-Path -LiteralPath $shortcut) { Remove-Item -LiteralPath $shortcut -Force }
+$runKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
+$startup = (Get-ItemProperty -Path $runKey -Name MarketDock -ErrorAction SilentlyContinue).MarketDock
+if ($startup -eq ('"' + $oldExe + '" --autostart')) {
+    Remove-ItemProperty -Path $runKey -Name MarketDock
+}
+$shell = New-Object -ComObject WScript.Shell
+foreach ($path in @(
+    (Join-Path ([Environment]::GetFolderPath('Programs')) '行情条 MarketDock.lnk'),
+    (Join-Path ([Environment]::GetFolderPath('DesktopDirectory')) 'MarketDock.lnk')
+)) {
+    if ((Test-Path -LiteralPath $path) -and $shell.CreateShortcut($path).TargetPath -eq $oldExe) {
+        Remove-Item -LiteralPath $path -Force
+    }
+}
 if (Test-Path -LiteralPath $installDir) {
     if ($installDir -ne $expected) {
         # Only the explicit named install directory is removed; protect arbitrary folders.

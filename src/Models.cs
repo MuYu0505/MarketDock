@@ -13,12 +13,15 @@ namespace MarketDock
         public string Kind { get; set; }
         public string BandCode { get; set; }
         public int Decimals { get; set; }
+        public string Group { get; set; }
+        public AlertRule Alerts { get; set; }
 
         public FavoriteItem Clone()
         {
             return new FavoriteItem
             {
                 Id = Id, Source = Source, Symbol = Symbol, Name = Name,
+                Group = Group, Alerts = Alerts == null ? null : Alerts.Copy(),
                 Market = Market, Kind = Kind, BandCode = BandCode, Decimals = Decimals
             };
         }
@@ -32,6 +35,11 @@ namespace MarketDock
         public bool ShowBand { get; set; }
         public bool AutoStart { get; set; }
         public bool PinPanel { get; set; }
+        public bool LightTheme { get; set; }
+        public bool Compact { get; set; }
+        public bool Floating { get; set; }
+        public double? FloatX { get; set; }
+        public double? FloatY { get; set; }
     }
 
     public sealed class Quote
@@ -53,6 +61,7 @@ namespace MarketDock
         public string MarketState;
         public DateTime QuoteTimeUtc;
         public DateTime ReceivedAtUtc;
+        public Candle[] History;
     }
 
     public sealed class SearchCandidate

@@ -1,5 +1,5 @@
 ﻿# Install or upgrade MarketDock for the current Windows user (no admin needed).
-param([string]$InstallDir = (Join-Path $env:LOCALAPPDATA 'Programs\MarketDock'))
+param([string]$InstallDir = (Join-Path $env:LOCALAPPDATA 'Programs\MarketDock'), [switch]$NoLaunch)
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $MyInvocation.MyCommand.Path
 $distExe = Join-Path $root 'dist\MarketDock.exe'
@@ -13,22 +13,14 @@ if (-not (Test-Path $distExe)) { throw '找不到已编译的 MarketDock.exe，�
 $installDir = [System.IO.Path]::GetFullPath($InstallDir)
 $targetExe = Join-Path $installDir 'MarketDock.exe'
 
-$running = Get-Process MarketDock -ErrorAction SilentlyContinue
-if ($running) {
-    Write-Host '正在关闭旧的行情条实例…'
-    # Ask a running MarketDock to exit through its tray cleanup first.
-    $oldExe = @($running | Where-Object { $_.Path } | Select-Object -First 1 -ExpandProperty Path)
-    if ($oldExe.Count -gt 0 -and (Test-Path -LiteralPath $oldExe[0])) {
-        try {
-            Start-Process -FilePath $oldExe[0] -ArgumentList '--exit' -WindowStyle Hidden
-            for ($i = 0; $i -lt 24; $i++) {
-                Start-Sleep -Milliseconds 250
-                if (-not (Get-Process MarketDock -ErrorAction SilentlyContinue)) { break }
-            }
-        } catch { }
+$upgrade = Test-Path -LiteralPath $targetExe
+$running = @(Get-Process -Name MarketDock -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $targetExe })
+if ($running.Count -gt 0) {
+    Write-Host '正在退出旧版 MarketDock…'
+    Start-Process -FilePath $targetExe -ArgumentList '--exit' -WindowStyle Hidden -Wait
+    foreach ($instance in $running) {
+        if (-not $instance.WaitForExit(8000)) { throw '旧版未正常退出，已停止安装。' }
     }
-    Get-Process MarketDock -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
-    Start-Sleep -Milliseconds 700
 }
 New-Item -ItemType Directory -Force -Path $installDir | Out-Null
 Copy-Item -LiteralPath $distExe -Destination $targetExe -Force
@@ -43,27 +35,35 @@ if (Test-Path $shotDir) {
     Copy-Item -Path (Join-Path $shotDir '*') -Destination $targetShots -Force
 }
 
-# Per-user logon autostart. No scheduled task, service or admin privileges.
+# Preserve the user's login preference when upgrading.
 $runKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
-New-Item -Path $runKey -Force | Out-Null
-Set-ItemProperty -Path $runKey -Name 'MarketDock' -Value ('"' + $targetExe + '" --autostart')
+if (-not (Test-Path -LiteralPath $runKey)) { New-Item -Path $runKey | Out-Null }
+if (-not $upgrade -or (Get-ItemProperty -LiteralPath $runKey -Name MarketDock -ErrorAction SilentlyContinue)) {
+    Set-ItemProperty -LiteralPath $runKey -Name MarketDock -Value ('"' + $targetExe + '" --autostart')
+}
 
-# Start-menu shortcut for re-opening after exiting from the tray menu.
-try {
-    $programs = [Environment]::GetFolderPath('Programs')
-    $shell = New-Object -ComObject WScript.Shell
-    $shortcut = $shell.CreateShortcut((Join-Path $programs '行情条 MarketDock.lnk'))
-    $shortcut.TargetPath = $targetExe
-    $shortcut.WorkingDirectory = $installDir
-    $shortcut.Description = 'MarketDock 实时自选行情'
-    $shortcut.IconLocation = $targetExe + ',0'
-    $shortcut.Save()
-} catch { Write-Host ('开始菜单快捷方式创建失败（不影响使用）：' + $_.Exception.Message) }
+$shell = New-Object -ComObject WScript.Shell
+$links = @(
+    (Join-Path ([Environment]::GetFolderPath('Programs')) '行情条 MarketDock.lnk'),
+    (Join-Path ([Environment]::GetFolderPath('DesktopDirectory')) 'MarketDock.lnk')
+)
+foreach ($path in $links) {
+    try {
+        $shortcut = $shell.CreateShortcut($path)
+        if ((Test-Path -LiteralPath $path) -and $shortcut.TargetPath -ne $targetExe) {
+            Write-Warning "已保留指向其他位置的快捷方式 $path"
+            continue
+        }
+        $shortcut.TargetPath = $targetExe
+        $shortcut.WorkingDirectory = $installDir
+        $shortcut.Arguments = ''
+        $shortcut.Description = '启动 MarketDock 并打开自选行情'
+        $shortcut.IconLocation = $targetExe + ',0'
+        $shortcut.Save()
+    } catch { Write-Warning ("无法创建 $path " + $_.Exception.Message) }
+}
 
-Start-Process -FilePath $targetExe -WorkingDirectory $installDir
-Write-Host ''
-Write-Host ' 行情条已安装并启动' -ForegroundColor Green
-Write-Host (' 程序位置：' + $targetExe)
-Write-Host ' 开机自启：已启用（可在托盘右键菜单关闭）'
-Write-Host ' 使用方法：点击任务栏上的「自选」或任意固定行情打开自选面板。'
+if (-not $NoLaunch) { Start-Process -FilePath $targetExe -WorkingDirectory $installDir }
+Write-Host (' MarketDock 已安装到 ' + $targetExe) -ForegroundColor Green
+Write-Host ' 打开桌面的 MarketDock 可随时查看自选。右键行情条切换悬浮模式或设置开机启动。'
 Write-Host ' 数据与设置：%LOCALAPPDATA%\MarketDock'

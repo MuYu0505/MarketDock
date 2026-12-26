@@ -20,12 +20,13 @@ namespace MarketDock
         public event Action Activated;
         private Effect _normalEffect;
         private bool _hasNormalEffect;
+        private bool _pressedHere;
 
         public ActionBorder()
         {
             Cursor = Cursors.Hand;
             Focusable = true;
-            FocusVisualStyle = null; // use the custom brass focus glow instead of a dotted theme rectangle
+            FocusVisualStyle = null; // use the custom blue focus glow instead of a dotted theme rectangle
             KeyboardNavigation.SetIsTabStop(this, true);
             GotKeyboardFocus += OnGotFocus;
             LostKeyboardFocus += OnLostFocus;
@@ -37,9 +38,23 @@ namespace MarketDock
             if (handler != null) handler();
         }
 
+        protected override void OnMouseLeftButtonDown(MouseButtonEventArgs e)
+        {
+            base.OnMouseLeftButtonDown(e);
+            _pressedHere = !e.Handled;
+        }
+
+        protected override void OnMouseLeave(MouseEventArgs e)
+        {
+            _pressedHere = false;
+            base.OnMouseLeave(e);
+        }
+
         protected override void OnMouseLeftButtonUp(MouseButtonEventArgs e)
         {
-            if (!e.Handled)
+            bool pressed = _pressedHere;
+            _pressedHere = false;
+            if (pressed && !e.Handled)
             {
                 base.OnMouseLeftButtonUp(e);
                 e.Handled = true;
@@ -69,7 +84,7 @@ namespace MarketDock
             _hasNormalEffect = true;
             Effect = new DropShadowEffect
             {
-                Color = (Color)ColorConverter.ConvertFromString("#9A7A43"),
+                Color = (Color)ColorConverter.ConvertFromString("#628DEE"),
                 BlurRadius = 10, ShadowDepth = 0, Opacity = 0.55,
                 RenderingBias = RenderingBias.Performance
             };

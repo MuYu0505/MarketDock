@@ -13,532 +13,300 @@ using System.Windows.Threading;
 
 namespace MarketDock
 {
-    /// <summary>The watchlist / search panel that opens from the taskbar band.</summary>
     public sealed class MarketPopupWindow : Window
     {
-        public const double WinW = 888;
-        public const double WinH = 688;
-        public const double Shadow = 24;
-        private const double PanelW = WinW - Shadow * 2;
-        private const double PanelH = WinH - Shadow * 2;
-
+        private const double Shadow = 18;
         private readonly StateStore _state;
         private readonly QuoteService _service;
-        private readonly Dictionary<string, FavoriteRow> _rows = new Dictionary<string, FavoriteRow>();
-
-        private Border _panel;
-        private Border _statusPill;
-        private System.Windows.Shapes.Ellipse _statusDot;
-        private TextBlock _statusText;
-        private Border _closeButton;
-        private Border _refreshButton;
-        private ActionBorder _pinPanelButton;
-        private bool _panelPinned;
-        private bool _pinPanelHover;
-        private Border _searchBorder;
+        private readonly Dictionary<string,FavoriteRow> _rows = new Dictionary<string,FavoriteRow>();
+        private readonly DispatcherTimer _toastTimer = new DispatcherTimer { Interval=TimeSpan.FromSeconds(3) };
+        private readonly DispatcherTimer _clockTimer = new DispatcherTimer { Interval=TimeSpan.FromSeconds(1) };
+        private readonly DispatcherTimer _searchDebounce = new DispatcherTimer { Interval=TimeSpan.FromMilliseconds(260) };
         private TextBox _searchBox;
-        private TextBlock _placeholder;
-        private ActionBorder _addButton;
-        private TextBlock _addButtonText;
-        private bool _addHover;
-        private TextBlock _sectionTitle;
-        private TextBlock _sectionCount;
-        private TextBlock _sectionHint;
-        private Border _sectionCountPill;
-        private StackPanel _watchPanel;
-        private StackPanel _searchPanel;
-        private Border _watchCard;
-        private Border _searchCard;
+        private TextBlock _placeholder, _sectionHint, _updatedText, _statusText, _toastText, _up, _down, _neutral, _keys;
+        private Border _watchCard, _searchCard, _statusPill, _toast, _searchBorder, _panel;
+        private StackPanel _watchPanel, _searchPanel, _tabs;
+        private Grid _columns;
+        private readonly List<string> _notifications=new List<string>();
+        private ActionBorder _recent, _addButton, _theme, _pinPanelButton, _groupButton;
         private ScrollViewer _scroll;
-        private TextBlock _updatedText;
-        private TextBlock _sourceText;
-        private Border _toast;
-        private TextBlock _toastText;
-        private DispatcherTimer _toastTimer;
-        private DispatcherTimer _clockTimer;
-        private DispatcherTimer _searchDebounce;
+        private TickerBarWindow _anchor;
+        private string _filter="all", _filterName="分组筛选", _detailId;
+        private InstrumentDetail _detail;
+        private bool _editing, _allowClose, _narrow;
+        private DateTime _lastHiddenUtc=DateTime.MinValue, _openingUntilUtc=DateTime.MinValue;
         private CancellationTokenSource _searchCts;
         private int _searchVersion;
-        private bool _searching;
-        private bool _remoteFailed;
+        private bool _searching, _remoteFailed;
         private List<SearchCandidate> _localResults = new List<SearchCandidate>();
         private List<SearchCandidate> _currentResults = new List<SearchCandidate>();
-        private string _pendingFlashId;
-        private DateTime _lastHiddenUtc = DateTime.MinValue;
-        private DateTime _openingUntilUtc = DateTime.MinValue;
-        private bool _allowClose;
-        private int _statusKind = -1;
-        private string _listDragCandidateId;
-        private string _listDragId;
-        private int _listDragOriginalRowIndex = -1;
-        private int _listDragOriginalPinnedIndex = -1;
+        private string _listDragCandidateId, _listDragId;
+        private int _listDragOriginalRowIndex = -1, _listDragOriginalPinnedIndex = -1;
         private bool _listDragActive;
         private Point _listDragOrigin;
-
         public event Action RefreshRequested;
+        public string Hotkey { get; set; }
 
         public MarketPopupWindow(StateStore state, QuoteService service)
         {
-            _state = state;
-            _service = service;
-            _panelPinned = _state.State.PinPanel;
-            Title = "行情条 · 自选行情";
-            Width = WinW; Height = WinH;
-            WindowStyle = WindowStyle.None;
-            AllowsTransparency = true;
-            Background = Brushes.Transparent;
-            ResizeMode = ResizeMode.NoResize;
-            ShowInTaskbar = RuntimeConfig.ShowInTaskbar;
-            Topmost = true;
-            WindowStartupLocation = WindowStartupLocation.Manual;
-            UseLayoutRounding = true;
-            SnapsToDevicePixels = true;
-
+            _state=state; _service=service;
+            Palette.SetLight(state.State.LightTheme);
+            Title="MarketDock · 自选行情";
+            WindowStyle=WindowStyle.None;
+            AllowsTransparency=true;
+            Background=Brushes.Transparent;
+            ResizeMode=ResizeMode.NoResize;
+            ShowInTaskbar=RuntimeConfig.ShowInTaskbar;
+            Topmost=true;
+            WindowStartupLocation=WindowStartupLocation.Manual;
+            UseLayoutRounding=true;
+            SnapsToDevicePixels=true;
             BuildUi();
-            PreviewKeyDown += OnPreviewKeyDown;
-            PreviewMouseLeftButtonDown += OnListPreviewMouseLeftButtonDown;
-            PreviewMouseMove += OnListPreviewMouseMove;
-            PreviewMouseLeftButtonUp += OnListPreviewMouseLeftButtonUp;
-            LostMouseCapture += OnListLostMouseCapture;
-            Deactivated += (s, e) => { if (!_panelPinned && DateTime.UtcNow > _openingUntilUtc) HidePanel(); };
-            Closing += (s, e) =>
-            {
-                if (!_allowClose) { e.Cancel = true; HidePanel(); }
+            _toastTimer.Tick+=(s,e)=>{ _toastTimer.Stop(); _toast.Visibility=Visibility.Collapsed; };
+            _clockTimer.Tick+=(s,e)=>RefreshHealthUi();
+            _searchDebounce.Tick+=(s,e)=>{ _searchDebounce.Stop(); StartRemoteSearch(); };
+            PreviewKeyDown+=OnPreviewKeyDown;
+            PreviewMouseLeftButtonDown+=OnListPreviewMouseLeftButtonDown;
+            PreviewMouseMove+=OnListPreviewMouseMove;
+            PreviewMouseLeftButtonUp+=OnListPreviewMouseLeftButtonUp;
+            LostMouseCapture+=OnListLostMouseCapture;
+            Deactivated+=(s,e)=>{
+                if (!_state.State.PinPanel && DateTime.UtcNow>_openingUntilUtc && !HasEdits) HidePanel();
             };
+            Closing+=(s,e)=>{ if (!_allowClose) { e.Cancel=true; HidePanel(); } };
             HandleQueryChanged();
         }
 
-        // ============================================================== layout
+        private bool HasEdits { get { return _detail!=null && _detail.HasEdits; } }
+        private bool Searching { get { return !string.IsNullOrWhiteSpace(_searchBox.Text); } }
+
         private void BuildUi()
         {
-            var host = new Grid();
-            _panel = new Border
-            {
-                Margin = new Thickness(Shadow), CornerRadius = new CornerRadius(14),
-                Background = Palette.Paper, BorderBrush = Palette.B("#CCBFA9"), BorderThickness = new Thickness(1),
-                Padding = new Thickness(28, 22, 28, 17), Effect = Ui.WarmShadow(34, 0.46, 10)
+            var host=new Grid();
+            _panel=new Border {
+                Margin=new Thickness(Shadow), Background=Palette.Paper, BorderBrush=Palette.Line,
+                BorderThickness=new Thickness(1), CornerRadius=new CornerRadius(16),
+                Padding=new Thickness(20,16,20,12)
             };
-            var main = new Grid();
-            main.RowDefinitions.Add(new RowDefinition { Height = new GridLength(46) });
-            main.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-            main.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-            main.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
-            main.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-            _panel.Child = main;
+            // Keep the shadow off the text layer for crisp rendering and cheap tick updates.
+            host.Children.Add(new Border { Margin=new Thickness(Shadow), CornerRadius=new CornerRadius(16),
+                Background=Palette.Paper, Effect=Ui.Shadow(22,0.34,5),IsHitTestVisible=false });
             host.Children.Add(_panel);
-
-            // ---------------------------------------------------------- header
-            var header = new Grid();
-            header.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-            header.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-            header.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-
-            var brandMark = new Border
-            {
-                Width = 34, Height = 34, CornerRadius = new CornerRadius(5),
-                Background = Palette.Inverse,
-                Child = new TextBlock
-                {
-                    Text = "M", FontFamily = Fonts.Serif, FontSize = 22, FontWeight = FontWeights.Bold,
-                    Foreground = Palette.OnInverse, HorizontalAlignment = HorizontalAlignment.Center,
-                    VerticalAlignment = VerticalAlignment.Center
-                },
-                VerticalAlignment = VerticalAlignment.Center
-            };
-            var titleBlock = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(11, 0, 0, 0) };
-            var wordmark = new TextBlock
-            {
-                Text = "MarketDock", FontFamily = Fonts.Serif, FontSize = 20.5, FontWeight = FontWeights.Bold,
-                Foreground = Palette.Ink, VerticalAlignment = VerticalAlignment.Center
-            };
-            TextOptions.SetTextFormattingMode(wordmark, TextFormattingMode.Display);
-            titleBlock.Children.Add(wordmark);
-            var subTitle = Ui.Txt("自选行情   ·   个人市场简报", 10.0, Palette.Muted, false);
-            subTitle.Margin = new Thickness(1, 1.5, 0, 0);
-            titleBlock.Children.Add(subTitle);
-            var leftHead = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
-            leftHead.Children.Add(brandMark);
-            leftHead.Children.Add(titleBlock);
-            Grid.SetColumn(leftHead, 0);
-            header.Children.Add(leftHead);
-
-            _statusDot = new System.Windows.Shapes.Ellipse
-            {
-                Width = 6.5, Height = 6.5, Fill = Palette.Down, Margin = new Thickness(0, 0, 6, 0),
-                VerticalAlignment = VerticalAlignment.Center
-            };
-            _statusText = Ui.Txt("正在连接…", 11.0, Palette.InkSoft, true);
-            _statusText.TextTrimming = TextTrimming.None;
-            var statusStack = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
-            statusStack.Children.Add(_statusDot);
-            statusStack.Children.Add(_statusText);
-            _statusPill = new Border
-            {
-                Background = Brushes.Transparent, BorderThickness = new Thickness(0),
-                Padding = new Thickness(10, 6, 10, 6), Child = statusStack,
-                VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 5, 0)
-            };
-            _refreshButton = MakeIconButton(IconData.Refresh, "立即刷新全部行情 (F5)", () =>
-            {
-                ShowToast("正在刷新实时行情…");
-                var handler = RefreshRequested;
-                if (handler != null) handler();
+            var main=new Grid();
+            foreach (int h in new[]{38,56,48,0,-1,36})
+                main.RowDefinitions.Add(new RowDefinition { Height=h<0?new GridLength(1,GridUnitType.Star):
+                    h==0?GridLength.Auto:new GridLength(h) });
+            _panel.Child=main;
+            var mark=Ui.Box(Ui.Icon(IconData.Trend,20,Palette.OnInverse),Palette.Inverse,9,new Thickness(0));
+            mark.Width=mark.Height=32;
+            var logo=Ui.Txt("MarketDock",20,Palette.Ink,true,true);
+            logo.Margin=new Thickness(10,0,15,1);
+            _statusText=Ui.Txt("连接中",11.5,Palette.Muted,true);
+            _statusPill=Ui.Box(_statusText,Palette.PanelRaised,10,new Thickness(9,3,9,3));
+            _statusPill.VerticalAlignment=VerticalAlignment.Center;
+            _pinPanelButton=Ui.LabelButton("保持展开",()=>{
+                _state.SetPinPanel(!_state.State.PinPanel); UpdateHeader();
+                ShowToast(_state.State.PinPanel ? "面板将保持展开" : "点击其他窗口时自动收起");
             });
-            _closeButton = MakeIconButton(IconData.Close, "关闭 (Esc)", HidePanel);
-            _closeButton.Margin = new Thickness(2, 0, 0, 0);
-            _pinPanelButton = new ActionBorder
-            {
-                Width = 98, Height = 30, CornerRadius = new CornerRadius(6), BorderThickness = new Thickness(1),
-                VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 6, 0)
-            };
-            Ui.Clickable(_pinPanelButton, TogglePanelPin);
-            Ui.Hover(_pinPanelButton, h => { _pinPanelHover = h; UpdatePanelPinStyle(); });
-            UpdatePanelPinStyle();
-            var rightHead = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
-            rightHead.Children.Add(_statusPill);
-            rightHead.Children.Add(_pinPanelButton);
-            rightHead.Children.Add(_refreshButton);
-            rightHead.Children.Add(_closeButton);
-            Grid.SetColumn(rightHead, 2);
-            header.Children.Add(rightHead);
-            Grid.SetRow(header, 0);
-            main.Children.Add(header);
+            _theme=Ui.Tool(IconData.Sun,"切换浅色和深色",()=>{
+                var prefs=_state.State;
+                Palette.SetLight(!prefs.LightTheme);
+                _state.SetDisplay(!prefs.LightTheme,prefs.Compact,prefs.Floating);
+                UpdateHeader();
+            });
+            var right=Ui.Line(_pinPanelButton,_theme,Ui.Tool(IconData.Refresh,"立即刷新 (F5)",ManualRefresh),
+                Ui.Tool(IconData.Close,"收起面板 (Esc)",HidePanel,Palette.Muted,14));
+            main.Children.Add(Ui.Columns(new double[]{-1,0},Ui.Line(mark,logo,_statusPill),right));
+            UpdateHeader();
 
-            // ---------------------------------------------------------- search
-            _searchBox = new TextBox
-            {
-                Background = Brushes.Transparent, BorderThickness = new Thickness(0),
-                Foreground = Palette.Ink, CaretBrush = Palette.Ink, SelectionBrush = Palette.B("#D9C9A9"),
-                FontFamily = Fonts.Ui, FontSize = 13.3, VerticalContentAlignment = VerticalAlignment.Center,
-                Padding = new Thickness(0, 0, 0, 1), AcceptsReturn = false, AcceptsTab = false,
-                HorizontalAlignment = HorizontalAlignment.Stretch, VerticalAlignment = VerticalAlignment.Center,
-                FocusVisualStyle = null, IsUndoEnabled = true
-            };
-            TextOptions.SetTextFormattingMode(_searchBox, TextFormattingMode.Display);
-            SpellCheck.SetIsEnabled(_searchBox, false);
-            AutomationProperties.SetName(_searchBox, "搜索并添加股票、指数、黄金或 OKX 合约");
-            _searchBox.TextChanged += (s, e) => HandleQueryChanged();
-            _searchBox.GotKeyboardFocus += (s, e) => _searchBorder.BorderBrush = Palette.AccentDeep;
-            _searchBox.LostKeyboardFocus += (s, e) => _searchBorder.BorderBrush = Palette.B("#CCBFA9");
-            _placeholder = Ui.Txt("输入名称或代码，如 美光、NVDA、BTC-USDT-SWAP", 12.5, Palette.Muted, false);
-            _placeholder.Opacity = 0.82;
-            _placeholder.IsHitTestVisible = false;
-            _placeholder.TextTrimming = TextTrimming.CharacterEllipsis;
-            _placeholder.Margin = new Thickness(0, 0, 8, 0);
-            _addButtonText = Ui.Txt("添加", 11.8, Palette.OnInverse, true);
-            _addButtonText.HorizontalAlignment = HorizontalAlignment.Center;
-            _addButtonText.VerticalAlignment = VerticalAlignment.Center;
-            _addButtonText.TextAlignment = TextAlignment.Center;
-            _addButtonText.TextTrimming = TextTrimming.None;
-            _addButton = new ActionBorder
-            {
-                Width = 64, Height = 32, CornerRadius = new CornerRadius(6), BorderThickness = new Thickness(1),
-                Child = _addButtonText, VerticalAlignment = VerticalAlignment.Center, HorizontalAlignment = HorizontalAlignment.Center,
-                Margin = new Thickness(0, 0, 7, 0), Padding = new Thickness(0),
-                Cursor = Cursors.Hand, ToolTip = "添加搜索到的行情 (Enter)"
-            };
-            AutomationProperties.SetName(_addButton, "添加当前搜索到的行情");
-            _addButton.MouseEnter += (s, e) => { _addHover = true; StyleAddButton(); };
-            _addButton.MouseLeave += (s, e) => { _addHover = false; StyleAddButton(); };
-            _addButton.Activated += delegate { AddBest(); };
-            var searchGrid = new Grid();
-            searchGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(40) });
-            searchGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-            searchGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-            var searchIcon = Ui.Icon(IconData.Search, 16, Palette.Muted);
-            Grid.SetColumn(searchIcon, 0);
-            searchGrid.Children.Add(searchIcon);
-            Grid.SetColumn(_searchBox, 1);
-            searchGrid.Children.Add(_searchBox);
-            Grid.SetColumn(_placeholder, 1);
-            searchGrid.Children.Add(_placeholder);
-            Grid.SetColumn(_addButton, 2);
-            searchGrid.Children.Add(_addButton);
-            _searchBorder = new Border
-            {
-                Height = 46, CornerRadius = new CornerRadius(8), Background = Palette.PaperBright,
-                BorderBrush = Palette.B("#CCBFA9"), BorderThickness = new Thickness(1), Child = searchGrid,
-                Margin = new Thickness(0, 14, 0, 0)
-            };
-            Grid.SetRow(_searchBorder, 1);
-            main.Children.Add(_searchBorder);
+            _searchBox=Ui.Input("搜索股票、ETF、指数、现货或永续合约","");
+            _searchBox.Padding=new Thickness(0);
+            _searchBox.MaxLength=90;
+            _searchBox.Background=Brushes.Transparent;
+            _searchBox.BorderThickness=new Thickness(0);
+            _searchBox.FocusVisualStyle=null;
+            _searchBox.FontSize=13.5;
+            _searchBox.TextChanged+=(s,e)=>HandleQueryChanged();
+            _searchBox.GotKeyboardFocus+=(s,e)=>_searchBorder.BorderBrush=Palette.Accent;
+            _searchBox.LostKeyboardFocus+=(s,e)=>_searchBorder.BorderBrush=Palette.Line;
+            _placeholder=Ui.Txt("搜索名称、代码或合约，例如 美光、NVDA、BTC-USDT-SWAP",13,Palette.Muted);
+            _placeholder.IsHitTestVisible=false;
+            var field=new Grid();
+            field.Children.Add(_searchBox);
+            field.Children.Add(_placeholder);
+            _addButton=Ui.LabelButton("添加",AddBest,true);
+            _addButton.Height=28;
+            _addButton.Margin=new Thickness(0,0,6,0);
+            _keys=Ui.Txt("Ctrl + F",12,Palette.Dim,true,true);
+            _keys.Margin=new Thickness(8,0,14,0);
+            var search=Ui.Columns(new double[]{41,-1,0,0},Ui.Icon(IconData.Search,16,Palette.Muted),field,_keys,_addButton);
+            _searchBorder=Ui.Box(search,Palette.PaperBright,9,new Thickness(0));
+            _searchBorder.BorderBrush=Palette.Line;
+            _searchBorder.BorderThickness=new Thickness(1);
+            _searchBorder.Height=42;
+            _searchBorder.VerticalAlignment=VerticalAlignment.Bottom;
+            Grid.SetRow(_searchBorder,1); main.Children.Add(_searchBorder);
 
-            // ---------------------------------------------- section heading
-            _sectionTitle = Ui.Txt("我的自选", 15.0, Palette.Ink, true);
-            _sectionCount = Ui.Txt("0", 10.5, Palette.AccentDeep, true, true);
-            _sectionCountPill = new Border
-            {
-                CornerRadius = new CornerRadius(4), Background = Palette.B("#E9DFCC"), Padding = new Thickness(7, 1, 7, 1),
-                Child = _sectionCount, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(8, 0, 0, 0),
-                MinWidth = 23
-            };
-            var sectionLeft = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
-            sectionLeft.Children.Add(_sectionTitle);
-            sectionLeft.Children.Add(_sectionCountPill);
-            _sectionHint = Ui.Txt("上下拖动任意行情可调整顺序", 10.3, Palette.Muted, false);
-            _sectionHint.HorizontalAlignment = HorizontalAlignment.Right;
-            _sectionHint.VerticalAlignment = VerticalAlignment.Center;
-            _sectionHint.TextAlignment = TextAlignment.Right;
-            var sectionGrid = new Grid();
-            sectionGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-            sectionGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-            Grid.SetColumn(sectionLeft, 0);
-            sectionGrid.Children.Add(sectionLeft);
-            Grid.SetColumn(_sectionHint, 1);
-            sectionGrid.Children.Add(_sectionHint);
-            sectionGrid.Margin = new Thickness(0, 14, 0, 10);
-            Grid.SetRow(sectionGrid, 2);
-            main.Children.Add(sectionGrid);
+            _tabs=Ui.Line();
+            _groupButton=Ui.LabelButton("分组筛选",ChooseFilter);
+            _sectionHint=Ui.Txt("",12,Palette.Muted);
+            _sectionHint.HorizontalAlignment=HorizontalAlignment.Right;
+            _recent=Ui.LabelButton("最近提醒",()=>{
+                var messages=_notifications.ToArray();
+                RowVisuals.Menu(_recent,messages,i=>ShowToast(messages[i]));
+            });
+            _recent.Visibility=Visibility.Collapsed;
+            _recent.Margin=new Thickness(0,0,6,0);
+            var filters=Ui.Columns(new double[]{0,-1,0,0},_tabs,_sectionHint,_recent,_groupButton);
+            Grid.SetRow(filters,2); main.Children.Add(filters);
+            _columns=new Grid { Background=Palette.PanelRaised };
+            Grid.SetRow(_columns,3); main.Children.Add(_columns);
+            _watchPanel=new StackPanel();
+            _searchPanel=new StackPanel();
+            _watchCard=new Border { Child=_watchPanel };
+            _searchCard=new Border { Child=_searchPanel };
+            var list=new Grid();
+            list.Children.Add(_watchCard);
+            list.Children.Add(_searchCard);
+            _scroll=new ScrollViewer { HorizontalScrollBarVisibility=ScrollBarVisibility.Disabled,
+                VerticalScrollBarVisibility=ScrollBarVisibility.Auto,Focusable=false,Content=list };
+            Grid.SetRow(_scroll,4); main.Children.Add(_scroll);
 
-            // ------------------------------------------------------------- list
-            _watchPanel = new StackPanel();
-            _searchPanel = new StackPanel();
-            _watchCard = new Border
-            {
-                CornerRadius = new CornerRadius(8), Background = Palette.Panel, BorderBrush = Palette.Line,
-                BorderThickness = new Thickness(1), Child = _watchPanel, SnapsToDevicePixels = true,
-                VerticalAlignment = VerticalAlignment.Top
-            };
-            _searchCard = new Border
-            {
-                CornerRadius = new CornerRadius(8), Background = Palette.Panel, BorderBrush = Palette.Line,
-                BorderThickness = new Thickness(1), Child = _searchPanel, SnapsToDevicePixels = true,
-                Visibility = Visibility.Collapsed, VerticalAlignment = VerticalAlignment.Top
-            };
-            var body = new Grid();
-            body.Children.Add(_watchCard);
-            body.Children.Add(_searchCard);
-            _scroll = new ScrollViewer
-            {
-                VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
-                HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
-                Focusable = false, Padding = new Thickness(0),
-                Content = body, Background = Brushes.Transparent
-            };
-            Grid.SetRow(_scroll, 3);
-            main.Children.Add(_scroll);
-
-            // ----------------------------------------------------------- footer
-            _sourceText = Ui.Txt("数据源 OKX · Yahoo Finance · TradingView(OANDA) / Gold API    ·    仅供参考", 9.4, Palette.Dim, false);
-            _updatedText = Ui.Txt("等待更新…", 9.8, Palette.Muted, false, true);
-            _updatedText.HorizontalAlignment = HorizontalAlignment.Right;
-            var footer = new Grid { Margin = new Thickness(0, 9, 0, 0) };
-            footer.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-            footer.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-            Grid.SetColumn(_sourceText, 0);
-            footer.Children.Add(_sourceText);
-            Grid.SetColumn(_updatedText, 1);
-            footer.Children.Add(_updatedText);
-            Grid.SetRow(footer, 4);
-            main.Children.Add(footer);
-
-            // ------------------------------------------------------------ toast
-            _toastText = Ui.Txt("", 11.8, Palette.OnInverse, true);
-            _toastText.TextTrimming = TextTrimming.None;
-            _toast = new Border
-            {
-                CornerRadius = new CornerRadius(8), Background = Palette.Inverse,
-                BorderBrush = Palette.B("#4A5A50"), BorderThickness = new Thickness(1),
-                Padding = new Thickness(16, 9, 15, 9), HorizontalAlignment = HorizontalAlignment.Center,
-                VerticalAlignment = VerticalAlignment.Bottom, Margin = new Thickness(0, 0, 0, 52),
-                Child = _toastText, Visibility = Visibility.Collapsed, IsHitTestVisible = false,
-                Effect = Ui.WarmShadow(16, 0.4, 4)
-            };
+            _up=Ui.Txt("",12,Palette.Up,true);
+            _down=Ui.Txt("",12,Palette.Down,true);
+            _neutral=Ui.Txt("",11.5,Palette.Muted);
+            _down.Margin=new Thickness(14,0,14,0);
+            _updatedText=Ui.Txt("",11.5,Palette.Muted);
+            _updatedText.HorizontalAlignment=HorizontalAlignment.Right;
+            _scroll.ScrollChanged+=(s,e)=>_columns.Margin=new Thickness(0,0,_scroll.ComputedVerticalScrollBarVisibility==Visibility.Visible ? SystemParameters.VerticalScrollBarWidth : 0,0);
+            var footer=Ui.Columns(new double[]{0,-1},Ui.Line(_up,_down,_neutral),_updatedText);
+            footer.Margin=new Thickness(4,6,4,0);
+            Grid.SetRow(footer,5); main.Children.Add(footer);
+            _toastText=Ui.Txt("",12.5,Palette.OnInverse,true);
+            _toast=Ui.Box(_toastText,Palette.Inverse,8,new Thickness(14,9,14,9));
+            _toast.Visibility=Visibility.Collapsed;
+            _toast.HorizontalAlignment=HorizontalAlignment.Center;
+            _toast.VerticalAlignment=VerticalAlignment.Bottom;
+            _toast.Margin=new Thickness(36,0,36,34);
+            _toast.IsHitTestVisible=false;
             host.Children.Add(_toast);
-            Content = host;
-
-            _toastTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(2800) };
-            _toastTimer.Tick += (s, e) => { _toastTimer.Stop(); _toast.Visibility = Visibility.Collapsed; };
-            _clockTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
-            _clockTimer.Tick += (s, e) => { if (IsVisible) { UpdateStatus(); } };
-            _searchDebounce = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(260) };
-            _searchDebounce.Tick += (s, e) => { _searchDebounce.Stop(); StartRemoteSearch(); };
-            StyleAddButton();
+            Content=host;
         }
 
-        private Border MakeIconButton(string iconData, string tip, Action click)
+        private void UpdateHeader()
         {
-            var button = new ActionBorder
-            {
-                Width = 32, Height = 32, CornerRadius = new CornerRadius(5),
-                Background = Brushes.Transparent, Child = Ui.Icon(iconData, 14.5, Palette.Muted),
-                Cursor = Cursors.Hand, VerticalAlignment = VerticalAlignment.Center, ToolTip = tip
-            };
-            AutomationProperties.SetName(button, tip);
-            button.MouseEnter += (s, e) => { button.Background = Palette.B("#E8DFCF"); };
-            button.MouseLeave += (s, e) => { button.Background = Brushes.Transparent; };
-            Ui.Clickable(button, click);
-            return button;
+            bool pin=_state.State.PinPanel;
+            var ink=pin?Palette.AccentDeep:Palette.Muted;
+            var glyph=Ui.Icon(pin?IconData.PinFilled:IconData.Pin,13,ink);
+            glyph.Margin=new Thickness(0,0,6,0);
+            _pinPanelButton.Child=Ui.Line(glyph,Ui.Txt(pin?"已保持展开":"保持展开",12,ink,true));
+            _pinPanelButton.ToolTip=pin?"恢复自动收起":"保持面板展开";
+            _theme.Child=Ui.Icon(_state.State.LightTheme?IconData.Moon:IconData.Sun,16,Palette.Muted);
         }
 
-        private void UpdatePanelPinStyle()
+        private void PositionAbove()
         {
-            if (_pinPanelButton == null) return;
-            Brush fg, bg, border;
-            string label;
-            if (_panelPinned)
+            Rect work=SystemParameters.WorkArea;
+            double clientWidth=Math.Min(814,work.Width-20);
+            bool narrow=clientWidth<700;
+            if (narrow!=_narrow || _columns.Children.Count==0)
             {
-                fg = Palette.OnInverse;
-                bg = _pinPanelHover ? Palette.InverseHover : Palette.Inverse;
-                border = bg;
-                label = "已保持展开";
-                _pinPanelButton.ToolTip = "面板已保持展开 · 点击其他窗口时仍留在屏幕上；点击此处恢复自动收起";
-                AutomationProperties.SetName(_pinPanelButton, "已保持展开，点击恢复自动收起");
+                _narrow=narrow;
+                _columns.Children.Clear();
+                _columns.Children.Add(RowVisuals.Header(_narrow));
             }
-            else
-            {
-                fg = Palette.InkSoft;
-                bg = _pinPanelHover ? Palette.B("#E3D8C5") : Palette.B("#EFE7D9");
-                border = Palette.B("#C4B69F");
-                label = "保持展开";
-                _pinPanelButton.ToolTip = "保持展开 · 点击其他窗口时这个窗口也不收起；固定行情请在对应行点「固定到任务栏」";
-                AutomationProperties.SetName(_pinPanelButton, "保持展开，点击让窗口不自动收起");
-            }
-            var content = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center, HorizontalAlignment = HorizontalAlignment.Center };
-            content.Children.Add(Ui.Icon(IconData.Pin, 11.5, fg));
-            var text = Ui.Txt(label, 11.0, fg, true);
-            text.TextTrimming = TextTrimming.None;
-            text.Margin = new Thickness(3.5, 0, 0, 0);
-            content.Children.Add(text);
-            _pinPanelButton.Child = content;
-            _pinPanelButton.Background = bg;
-            _pinPanelButton.BorderBrush = border;
+            double scale=Math.Min(1,Math.Min(clientWidth/590, (work.Height-24)/390));
+            _panel.LayoutTransform=scale<1 ? new ScaleTransform(scale,scale) : Transform.Identity;
+            Width=clientWidth+2*Shadow;
+            bool docked=_anchor!=null && _anchor.IsVisible && _anchor.Opacity>0 && _anchor.Top>work.Top;
+            double right=docked?_anchor.Left+_anchor.Width:work.Right-12;
+            double bottom=docked?_anchor.Top-6:work.Bottom-10;
+            int n=Searching?_currentResults.Count:_rows.Count;
+            double detail=_detailId==null || Searching ? 0 : _editing?199:290;
+            // Keep the field still while local and remote matches arrive.
+            double rows=Searching ? Math.Max(348,Math.Min(522,_rows.Count*62+30)) : (n==0 ? 132 : n*62)+30+detail;
+            double wanted=(210+rows)*scale;
+            double room=Math.Min(work.Height-20, bottom-work.Top-10);
+            if (room<Math.Min(395,wanted)) { bottom=work.Bottom-10; room=work.Height-20; }
+            Height=Math.Min(wanted,Math.Min(room,840))+2*Shadow;
+            Left=Math.Max(work.Left+10, Math.Min(right-clientWidth,work.Right-clientWidth-10))-Shadow;
+            Top=bottom-Height+Shadow;
         }
 
-        private void TogglePanelPin()
+        public void ShowPanel(TickerBarWindow bar,string focusId=null)
         {
-            bool next = !_state.State.PinPanel;
-            _state.SetPinPanel(next);
-            _panelPinned = next;
-            _pinPanelHover = false;
-            UpdatePanelPinStyle();
-            AppLog.Write("PanelPin=" + next);
-            ShowToast(next ? "面板会保持展开 · 点击其他窗口时不收起，点 × 关闭" : "已改为自动收起 · 点击其他窗口时收起面板");
-        }
-
-        // ====================================================== visibility / anchor
-        public void ShowPanel(TickerBarWindow bar, string focusId = null)
-        {
+            _anchor=bar;
             if (IsVisible)
             {
                 Activate();
-                if (!string.IsNullOrEmpty(focusId)) FocusFavoriteRow(focusId);
+                if (!string.IsNullOrEmpty(focusId)) OpenInstrument(focusId);
                 return;
             }
-            PositionAbove(bar);
-            _pendingFlashId = focusId;
-            if (_searchBox.Text.Length > 0) _searchBox.Text = "";
-            else HandleQueryChanged();
+            _searchBox.Text="";
+            if (!string.IsNullOrEmpty(focusId) && !HasEdits) ResetFilter();
+            PositionAbove();
+            HandleQueryChanged();
             RefreshFavorites();
-            UpdateStatus();
-            _openingUntilUtc = DateTime.UtcNow.AddMilliseconds(320);
+            _openingUntilUtc=DateTime.UtcNow.AddMilliseconds(400);
             Show();
-            Topmost = true;
             Activate();
             _clockTimer.Start();
-            Dispatcher.BeginInvoke(DispatcherPriority.Input, new Action(() =>
-            {
+            RefreshHealthUi();
+            Dispatcher.BeginInvoke(DispatcherPriority.Input,new Action(()=>{
                 if (!IsVisible) return;
-                _searchBox.Focus();
-                Keyboard.Focus(_searchBox);
-                if (!string.IsNullOrEmpty(_pendingFlashId))
-                {
-                    FavoriteRow row;
-                    if (_rows.TryGetValue(_pendingFlashId, out row)) row.FlashHighlight();
-                    _pendingFlashId = null;
-                }
+                if (!string.IsNullOrEmpty(focusId)) OpenInstrument(focusId);
+                else { _searchBox.Focus(); Keyboard.Focus(_searchBox); }
             }));
-            var handler = RefreshRequested;
-            if (handler != null) handler();
+            if (RefreshRequested!=null) RefreshRequested();
         }
 
+        private void OpenInstrument(string id)
+        {
+            if (HasEdits) { ShowToast("请先保存或收起正在编辑的提醒"); return; }
+            FocusFavoriteRow(id);
+            if (_detailId!=id || _editing) Expand(id,false);
+        }
         private void FocusFavoriteRow(string id)
         {
-            if (_searchBox.Text.Length > 0) _searchBox.Text = "";
-            Dispatcher.BeginInvoke(DispatcherPriority.Input, new Action(() =>
-            {
-                if (!IsVisible) return;
+            _searchBox.Text="";
+            if (!_rows.ContainsKey(id)) { ResetFilter(); RefreshFavorites(); }
+            Dispatcher.BeginInvoke(DispatcherPriority.Loaded,new Action(()=>{
                 FavoriteRow row;
-                if (_rows.TryGetValue(id, out row)) row.FlashHighlight();
+                if (IsVisible && _rows.TryGetValue(id,out row)) row.FlashHighlight();
             }));
         }
-
-        private void PositionAbove(TickerBarWindow bar)
-        {
-            Rect work = SystemParameters.WorkArea;
-            double bandRight = bar != null && bar.IsVisible ? bar.Left + bar.Width : work.Right - 80;
-            double bandTop = bar != null && bar.IsVisible ? bar.Top : work.Bottom;
-            double left = bandRight - (WinW - Shadow);
-            double rightLimit = work.Right - WinW + Shadow - 10;
-            double leftLimit = work.Left - Shadow + 10;
-            left = Math.Max(leftLimit, Math.Min(left, rightLimit));
-            double top = bandTop - 8 - (WinH - Shadow);
-            top = Math.Max(work.Top - Shadow + 10, top);
-            Left = left;
-            Top = top;
-        }
-
         public bool IsRecentlyHidden(int milliseconds)
         {
-            return !IsVisible && (DateTime.UtcNow - _lastHiddenUtc).TotalMilliseconds < milliseconds;
+            return !IsVisible && (DateTime.UtcNow-_lastHiddenUtc).TotalMilliseconds<milliseconds;
         }
-
         public void HidePanel()
         {
             if (!IsVisible) return;
-            _clockTimer.Stop();
-            _toastTimer.Stop();
-            _lastHiddenUtc = DateTime.UtcNow;
+            _clockTimer.Stop(); _toastTimer.Stop(); _searchDebounce.Stop(); CancelSearch();
+            _toast.Visibility=Visibility.Collapsed;
+            _lastHiddenUtc=DateTime.UtcNow;
+            if (!HasEdits) { _detailId=null; _detail=null; }
             Hide();
         }
-
         public void ForceClose()
         {
-            _allowClose = true;
-            CancelSearch();
-            _clockTimer.Stop();
-            _toastTimer.Stop();
-            _searchDebounce.Stop();
+            _allowClose=true;
+            HidePanel();
             Close();
         }
 
-        // ============================================================ search UI
         private void UpdatePlaceholder()
         {
-            bool empty = string.IsNullOrEmpty(_searchBox.Text);
-            _placeholder.Visibility = empty ? Visibility.Visible : Visibility.Collapsed;
+            _placeholder.Visibility=_searchBox.Text.Length==0?Visibility.Visible:Visibility.Collapsed;
+            _keys.Visibility=Searching?Visibility.Collapsed:Visibility.Visible;
         }
-
-        private void StyleAddButton()
-        {
-            bool active = !string.IsNullOrWhiteSpace(_searchBox.Text);
-            if (_addButton == null) return;
-            _addButton.Visibility = active ? Visibility.Visible : Visibility.Hidden;
-            if (active)
-            {
-                _addButton.Background = _addHover ? Palette.InverseHover : Palette.Inverse;
-                _addButton.BorderBrush = _addHover ? Palette.InverseHover : Palette.Inverse;
-                _addButtonText.Foreground = Palette.OnInverse;
-                _addButtonText.Text = "添加";
-                _addButton.Cursor = Cursors.Hand;
-                _addButton.Opacity = 1;
-            }
-            else
-            {
-                _addButton.Background = Palette.B("#E8DFD1");
-                _addButton.BorderBrush = Palette.B("#E8DFD1");
-                _addButtonText.Foreground = Palette.B("#9B9384");
-                _addButtonText.Text = "添加";
-                _addButton.Cursor = Cursors.Hand;
-                _addButton.Opacity = 1;
-            }
-        }
+        private void StyleAddButton() { _addButton.Visibility=Searching?Visibility.Visible:Visibility.Collapsed; }
 
         private void AddBest()
         {
             if (_currentResults.Count == 0)
             {
-                ShowToast(_searching ? "正在全网搜索，请稍候…" : "请先输入并选择要添加的股票或合约");
+                ShowToast(_searching ? "正在远程搜索，请稍候…" : "请先输入并选择要添加的股票或合约");
                 _searchBox.Focus();
                 return;
             }
@@ -740,10 +508,19 @@ namespace MarketDock
                 RenderSearchResults();
                 UpdateSectionHeader();
             }
-            catch (OperationCanceledException) { }
+            catch (OperationCanceledException)
+            {
+                if (version==_searchVersion && !token.IsCancellationRequested)
+                {
+                    _searching=false;
+                    _remoteFailed=true;
+                    RenderSearchResults();
+                    UpdateSectionHeader();
+                }
+            }
             catch
             {
-                if (version == _searchVersion)
+                if (version == _searchVersion && !token.IsCancellationRequested)
                 {
                     _searching = false;
                     _remoteFailed = true;
@@ -756,7 +533,7 @@ namespace MarketDock
         /// <summary>Called by the app when the OKX contract catalog finishes loading.</summary>
         public void OnInstrumentsUpdated()
         {
-            if (IsVisible && !string.IsNullOrWhiteSpace(_searchBox.Text)) HandleQueryChanged();
+            if (IsVisible && Searching) HandleQueryChanged();
         }
 
         private void RenderSearchResults()
@@ -765,7 +542,7 @@ namespace MarketDock
             if (_currentResults.Count == 0)
             {
                 var stack = new StackPanel { VerticalAlignment = VerticalAlignment.Center, HorizontalAlignment = HorizontalAlignment.Center };
-                var heading = Ui.Txt(_searching ? "正在搜索全网行情…" : "没有找到匹配的行情", 14, Palette.InkSoft, true);
+                var heading = Ui.Txt(_searching ? "正在搜索远程行情…" : "没有找到匹配的行情", 14, Palette.InkSoft, true);
                 heading.HorizontalAlignment = HorizontalAlignment.Center;
                 stack.Children.Add(heading);
                 var hint = Ui.Txt(_searching ? "正在匹配股票、ETF、指数、期货与 OKX 永续合约" : "试试完整代码、公司英文名，或合约代码（如 MU-USDT-SWAP）", 11.2, Palette.Muted, false);
@@ -794,146 +571,174 @@ namespace MarketDock
 
         private void AddCandidate(SearchCandidate candidate)
         {
-            if (candidate == null || candidate.Favorite == null) return;
-            string id = candidate.Favorite.Id;
-            bool existed = _state.ContainsFavorite(id);
-            if (!existed)
-            {
-                _state.AddFavorite(candidate.Favorite);
-                AppLog.Write("AddFavorite " + id + " (" + candidate.Favorite.Name + ")");
-                var refreshHandler = RefreshRequested;
-                if (refreshHandler != null) refreshHandler();
-            }
-            _pendingFlashId = id;
-            if (_searchBox.Text.Length > 0) _searchBox.Text = "";
-            else HandleQueryChanged();
-            Dispatcher.BeginInvoke(DispatcherPriority.Loaded, new Action(() =>
-            {
-                FavoriteRow row;
-                if (_rows.TryGetValue(id, out row)) row.FlashHighlight();
-                _pendingFlashId = null;
-            }));
-            ShowToast(existed ? "已在自选中 · 点击「固定到任务栏」让它一直显示" : "已加入自选 · 点「固定到任务栏」让它一直显示");
+            if (candidate==null || candidate.Favorite==null) return;
+            ResetFilter();
+            bool added=_state.AddFavorite(candidate.Favorite);
+            if (added && RefreshRequested!=null) RefreshRequested();
+            RefreshFavorites();
+            FocusFavoriteRow(candidate.Favorite.Id);
+            ShowToast(added?"已加入自选，点星标固定到任务栏":"已在自选中");
         }
 
+        private void ResetFilter() { _filter="all"; _filterName="分组筛选"; }
+        private void SetFilter(string key,string label)
+        {
+            if (HasEdits) { ShowToast("请先保存或收起正在编辑的提醒"); return; }
+            _filter=key;
+            _filterName=label;
+            _detailId=null; _detail=null;
+            RefreshFavorites();
+            _scroll.ScrollToTop();
+        }
+
+        private void ChooseFilter()
+        {
+            var favs=_state.SnapshotFavorites();
+            var options=new List<KeyValuePair<string,string>>();
+            options.Add(new KeyValuePair<string,string>("all","全部自选"));
+            foreach (var market in favs.Select(RowVisuals.Market).Distinct())
+                options.Add(new KeyValuePair<string,string>("market:"+market,market));
+            foreach (var group in favs.Select(f=>f.Group).Where(g=>!string.IsNullOrEmpty(g)).Distinct())
+                options.Add(new KeyValuePair<string,string>("group:"+group,"分组 · "+group));
+            options.Add(new KeyValuePair<string,string>("none","未分组"));
+            options.Add(new KeyValuePair<string,string>("edit","管理分组与提醒…"));
+            RowVisuals.Menu(_groupButton,options.Select(pair=>pair.Value).ToArray(),i=>{
+                var choice=options[i];
+                if (choice.Key=="edit")
+                {
+                    if (favs.Length==0) { ShowToast("请先添加自选"); return; }
+                    string id=_detailId ?? _rows.Keys.FirstOrDefault() ?? favs[0].Id;
+                    if (!_rows.ContainsKey(id)) ResetFilter();
+                    Expand(id,true);
+                }
+                else SetFilter(choice.Key,choice.Key=="all"?"分组筛选":choice.Value);
+            });
+        }
+
+        private bool Matches(FavoriteItem f,string[] pinned)
+        {
+            switch (_filter)
+            {
+                case "all": return true;
+                case "pinned": return pinned.Contains(f.Id);
+                case "alerts": return f.Alerts!=null && f.Alerts.Any();
+                case "none": return string.IsNullOrEmpty(f.Group);
+                default: return _filter=="market:"+RowVisuals.Market(f) || _filter=="group:"+f.Group;
+            }
+        }
+
+        private void AddTab(string key,string label,int n)
+        {
+            bool on=_filter==key;
+            var text=Ui.Txt(label+"  "+n,13,on?Palette.AccentDeep:Palette.Muted,true);
+            var button=Ui.Button(text,label,()=>SetFilter(key,"分组筛选"));
+            button.Margin=new Thickness(0,0,5,0);
+            if (on)
+            {
+                button.Background=Palette.PanelDeep;
+                button.MouseLeave+=(s,e)=>button.Background=Palette.PanelDeep;
+            }
+            _tabs.Children.Add(button);
+        }
         private void UpdateSectionHeader()
         {
-            if (string.IsNullOrWhiteSpace(_searchBox.Text))
+            _tabs.Children.Clear();
+            _recent.Visibility=!Searching && _notifications.Count>0 ? Visibility.Visible : Visibility.Collapsed;
+            _columns.Visibility=Searching?Visibility.Collapsed:Visibility.Visible;
+            _groupButton.Visibility=Searching?Visibility.Collapsed:Visibility.Visible;
+            if (Searching)
             {
-                _sectionTitle.Text = "我的自选";
-                _sectionCount.Text = _state.SnapshotFavorites().Length.ToString();
-                _sectionCountPill.Background = Palette.B("#E9DFCC");
-                _sectionCount.Foreground = Palette.AccentDeep;
-                _sectionHint.Text = "上下拖动任意行情可调整顺序";
-                _sectionHint.Foreground = Palette.Muted;
+                _tabs.Children.Add(Ui.Txt("搜索结果  "+_currentResults.Count,13,Palette.Ink,true));
+                _sectionHint.Text=_searching?"正在匹配更多结果…":_remoteFailed?"远程搜索不可用，已显示本地匹配":"Enter 添加首项    Esc 返回自选";
+                _sectionHint.Foreground=_remoteFailed?Palette.Warn:Palette.Muted;
             }
             else
             {
-                _sectionTitle.Text = "搜索结果";
-                _sectionCount.Text = _currentResults.Count.ToString();
-                _sectionCountPill.Background = Palette.B("#E5DFD2");
-                _sectionCount.Foreground = Palette.Blue;
-                if (_searching)
-                {
-                    _sectionHint.Text = "正在查找更多匹配行情…";
-                    _sectionHint.Foreground = Palette.AccentDeep;
-                }
-                else if (_remoteFailed)
-                {
-                    _sectionHint.Text = "全网搜索暂不可用 · 可尝试完整代码或稍后重试";
-                    _sectionHint.Foreground = Palette.Warn;
-                }
-                else
-                {
-                    _sectionHint.Text = "按 Enter 添加最匹配行情   ·   Esc 清空";
-                    _sectionHint.Foreground = Palette.Muted;
-                }
+                var favs=_state.SnapshotFavorites();
+                AddTab("all","全部",favs.Length);
+                AddTab("pinned","已固定",_state.SnapshotPinnedIds().Length);
+                AddTab("alerts","有提醒",favs.Count(f=>f.Alerts!=null && f.Alerts.Any()));
+                var label=Ui.Txt(_filterName,12.5,_filterName=="分组筛选"?Palette.Muted:Palette.AccentDeep,true);
+                label.MaxWidth=145; label.Margin=new Thickness(0,0,6,0);
+                _groupButton.Child=Ui.Line(label,Ui.Icon(IconData.ChevronDown,11,Palette.Muted));
+                _sectionHint.Text="";
             }
+            PositionAbove();
         }
 
-        // ============================================================ favorites
-        /// <summary>Called by the app on the UI thread whenever the watchlist or pins change.</summary>
         public void RefreshFavorites()
         {
-            var favorites = _state.SnapshotFavorites();
-            var pinnedIds = _state.SnapshotPinnedIds();
-            var pins = new HashSet<string>(pinnedIds, StringComparer.Ordinal);
+            var all=_state.SnapshotFavorites();
+            var pinned=_state.SnapshotPinnedIds();
+            var favs=all.Where(f=>Matches(f,pinned)).ToArray();
+            if (HasEdits && !favs.Any(f=>f.Id==_detailId) && all.Any(f=>f.Id==_detailId))
+            {
+                ResetFilter(); favs=all;
+            }
+            if (_detailId!=null && !favs.Any(f=>f.Id==_detailId)) { _detail=null; _detailId=null; }
             _watchPanel.Children.Clear();
             _rows.Clear();
-            for (int i = 0; i < favorites.Length; i++)
+            foreach (var f in favs)
             {
-                var fav = favorites[i];
-                int pinnedIndex = Array.IndexOf(pinnedIds, fav.Id);
-                bool pinned = pinnedIndex >= 0;
-                var row = new FavoriteRow(fav, _service.GetQuote(fav.Id), _service.GetItemError(fav.Id),
-                    pinned, pinned && pinnedIndex > 0, pinned && pinnedIndex < pinnedIds.Length - 1);
-                row.PinnedIndex = pinnedIndex;
-                row.PinRequested += TogglePin;
-                row.RemoveRequested += RemoveFavorite;
-                row.MoveRequested += MovePinned;
-                row.SetLast(i == favorites.Length - 1);
-                _rows[fav.Id] = row;
+                var row=new FavoriteRow(f,Array.IndexOf(pinned,f.Id),pinned.Length,_narrow);
+                row.PinRequested+=TogglePin;
+                row.RemoveRequested+=RemoveFavorite;
+                row.MoveRequested+=MovePinned;
+                row.ExpandRequested+=Expand;
+                _rows[f.Id]=row;
                 _watchPanel.Children.Add(row);
+                if (_detailId==f.Id)
+                {
+                    if (_detail!=null && _editing) _detail.SyncRules(f.Alerts);
+                    if (_detail==null) _detail=new InstrumentDetail(_state,f,_editing,
+                        ()=>Expand(f.Id,!_editing),CloseDetail,txt=>{CloseDetail();ShowToast(txt);});
+                    _watchPanel.Children.Add(_detail);
+                }
             }
-            if (favorites.Length == 0) _watchPanel.Children.Add(BuildEmptyWatchState());
+            if (favs.Length==0)
+            {
+                var empty=Ui.Txt(all.Length==0?"搜索名称或代码，添加第一个自选":
+                    _filter=="alerts"?"还没有提醒。点自选行的铃铛即可设置。":
+                    _filter=="pinned"?"还没有固定行情。点星标固定到任务栏。":"当前分组暂无行情",13,Palette.Muted);
+                empty.HorizontalAlignment=HorizontalAlignment.Center;
+                _watchPanel.Children.Add(new Border { Height=130,Child=empty });
+            }
             MarkListDragVisual();
-            if (!string.IsNullOrWhiteSpace(_searchBox.Text)) UpdateSectionHeader();
-            else UpdateSectionHeader();
+            UpdateSectionHeader();
+            RefreshHealthUi();
         }
 
-        private FrameworkElement BuildEmptyWatchState()
+        private void CloseDetail()
         {
-            var stack = new StackPanel { VerticalAlignment = VerticalAlignment.Center, HorizontalAlignment = HorizontalAlignment.Center };
-            stack.Children.Add(Ui.Icon(IconData.Chart, 30, Palette.Dim));
-            var title = Ui.Txt("还没有自选行情", 15.5, Palette.Ink, true);
-            title.HorizontalAlignment = HorizontalAlignment.Center;
-            title.Margin = new Thickness(0, 10, 0, 0);
-            stack.Children.Add(title);
-            var hint = Ui.Txt("在上方搜索框中输入股票名称或代码，例如「美光」「NVDA」「BTC-USDT-SWAP」。\n添加后点「固定到任务栏」，就能一直显示在任务栏上。", 11.4, Palette.Muted, false);
-            hint.TextWrapping = TextWrapping.Wrap;
-            hint.TextAlignment = TextAlignment.Center;
-            hint.TextTrimming = TextTrimming.None;
-            hint.Margin = new Thickness(0, 8, 0, 0);
-            hint.MaxWidth = 520;
-            stack.Children.Add(hint);
-            return new Border { Height = 220, Child = stack };
+            _detailId=null; _detail=null;
+            RefreshFavorites();
+        }
+        private void Expand(string id,bool edit)
+        {
+            if (_detailId==id && _editing==edit) { CloseDetail(); return; }
+            if (HasEdits) { ShowToast("请先保存或收起正在编辑的提醒"); return; }
+            _detail=null; _detailId=id; _editing=edit;
+            RefreshFavorites();
+            Dispatcher.BeginInvoke(DispatcherPriority.Loaded,new Action(()=>{
+                if (_detail!=null) _detail.BringIntoView();
+            }));
         }
 
         private void TogglePin(string id)
         {
-            string name = "";
-            FavoriteItem f = _state.SnapshotFavorites().FirstOrDefault(x => x.Id == id);
-            if (f != null) name = f.Name;
-            string result = _state.TogglePinned(id);
-            AppLog.Write("TogglePin " + id + " -> " + result);
-            if (result == "pinned") ShowToast("已固定「" + name + "」· 现在会一直显示在任务栏");
-            else if (result == "unpinned") ShowToast("已取消固定「" + name + "」");
-            else if (result == "limit") ShowToast("任务栏最多固定 " + StateStore.MaxPinned + " 个行情，请先取消一个已固定品种");
+            string result=_state.TogglePinned(id);
+            if (result=="limit") ShowToast("任务栏最多固定 "+StateStore.MaxPinned+" 个行情");
+            else if (result=="pinned") ShowToast("已固定到任务栏");
+            else if (result=="unpinned") ShowToast("已取消固定");
         }
-
         private void RemoveFavorite(string id)
         {
-            FavoriteItem f = _state.SnapshotFavorites().FirstOrDefault(x => x.Id == id);
-            string name = f == null ? "" : f.Name;
-            if (_state.RemoveFavorite(id)) ShowToast("已从自选移除「" + name + "」");
-            if (f != null) AppLog.Write("RemoveFavorite " + id + " (" + name + ")");
+            if (_state.RemoveFavorite(id)) ShowToast("已从自选移除");
         }
-
-        private void MovePinned(string id, int delta)
+        private void MovePinned(string id,int delta)
         {
-            FavoriteItem f = _state.SnapshotFavorites().FirstOrDefault(x => x.Id == id);
-            string name = f == null ? "" : f.Name;
-            if (_state.MovePinned(id, delta))
-            {
-                AppLog.Write("MovePinned " + id + " delta=" + delta);
-                ShowToast("已将「" + name + "」在任务栏" + (delta < 0 ? "向左" : "向右") + "移动一位");
-            }
+            if (_state.MovePinned(id,delta)) ShowToast("已调整任务栏顺序");
         }
-
-        // -------------------------------------------------- drag any watchlist row
-        // You can grab any row in the watchlist (not only the arrow buttons), drag it up/down,
-        // and it moves through the pinned order as it crosses each neighbour. Live preview writes
-        // the new pinned order immediately so the taskbar and the next mouse frame agree.
         private static T FindAncestor<T>(DependencyObject source) where T : DependencyObject
         {
             int guard = 0;
@@ -1018,7 +823,18 @@ namespace MarketDock
                 e.Handled = true;
                 CompleteListDrag();
             }
-            else _listDragCandidateId = null;
+            else
+            {
+                string id=_listDragCandidateId;
+                _listDragCandidateId=null;
+                var src=e.OriginalSource as DependencyObject;
+                var row=FindAncestor<FavoriteRow>(src);
+                if (id!=null && row!=null && row.FavoriteId==id && !HasActionAncestor(src,row))
+                {
+                    e.Handled=true;
+                    Expand(id,false);
+                }
+            }
         }
 
         private void OnListLostMouseCapture(object sender, MouseEventArgs e)
@@ -1028,7 +844,7 @@ namespace MarketDock
 
         private void UpdateListDragPreview(double pointerY)
         {
-            var favorites = _state.SnapshotFavorites();
+            var favorites = _state.SnapshotFavorites().Where(f=>_rows.ContainsKey(f.Id)).ToArray();
             int current = -1;
             for (int i = 0; i < favorites.Length; i++) if (favorites[i].Id == _listDragId) { current = i; break; }
             if (current < 0) return;
@@ -1049,7 +865,7 @@ namespace MarketDock
             }
             if (target == current) return;
             AppLog.Write("ListDragPreview " + _listDragId + " row " + current + " -> " + target);
-            _state.MoveFavoriteTo(_listDragId, target);
+            _state.MoveFavoriteTo(_listDragId, Array.FindIndex(_state.SnapshotFavorites(),f=>f.Id==favorites[target].Id));
         }
 
         private void MarkListDragVisual()
@@ -1090,132 +906,91 @@ namespace MarketDock
             }
         }
 
-        public void UpdateQuote(Quote quote)
+        public void UpdateQuote(Quote q)
         {
-            if (quote == null) return;
+            if (q==null || !IsVisible) return;
+            UpdateRow(q.Id,q,DateTime.UtcNow);
+        }
+        private void UpdateRow(string id,Quote q,DateTime now)
+        {
             FavoriteRow row;
-            if (_rows.TryGetValue(quote.Id, out row)) row.SetQuote(quote, _service.GetItemError(quote.Id));
-            UpdateStatus();
+            if (!_rows.TryGetValue(id,out row)) return;
+            string error=_service.GetItemError(id);
+            var bars=_service.Bars(id);
+            row.Refresh(q,error,bars,now);
+            if (_detail!=null && id==_detailId) _detail.Refresh(q,error,bars,now);
         }
 
-        /// <summary>Called by the app on the UI thread when any feed reports a change.</summary>
         public void RefreshHealthUi()
         {
-            foreach (var pair in _rows)
-                pair.Value.SetQuote(_service.GetQuote(pair.Key), _service.GetItemError(pair.Key));
-            UpdateStatus();
+            if (!IsVisible) return;
+            var all=_state.SnapshotFavorites();
+            var now=DateTime.UtcNow;
+            int missing=0, problems=0, up=0, down=0, other=0;
+            DateTime last=DateTime.MinValue;
+            var errors=new List<string>();
+            foreach (var f in all)
+            {
+                var q=_service.GetQuote(f.Id);
+                var error=_service.GetItemError(f.Id);
+                var problem=QuoteHealth.Problem(q,error,now);
+                if (problem!=null) { problems++; errors.Add(f.Symbol+"  "+(error??problem)); }
+                else if (q==null) missing++;
+                if (q!=null && q.ReceivedAtUtc>last) last=q.ReceivedAtUtc;
+                if (_rows.ContainsKey(f.Id))
+                {
+                    if (problem!=null || q==null || !q.HasChange || Math.Abs(q.ChangePct)<0.005) other++;
+                    else if (q.ChangePct>0) up++; else down++;
+                    UpdateRow(f.Id,q,now);
+                }
+            }
+            _statusText.Text="●  "+QuoteHealth.Summary(all.Length,missing,problems);
+            _statusText.Foreground=problems>0?Palette.Warn:missing>0||all.Length==0?Palette.Muted:Palette.Down;
+            _statusPill.Background=problems==0 && missing==0 && all.Length>0?Palette.DownSoft:Palette.PanelRaised;
+            _statusPill.ToolTip="连接状态覆盖全部自选。公开行情可能延迟，仅供参考。"+
+                (errors.Count==0?"":"\n"+string.Join("\n",errors));
+            _up.Text="涨 "+up; _down.Text="跌 "+down;
+            _neutral.Text=(other==0?"":"其他 "+other+"     ")+
+                (all.Length>0 && all.All(f=>f.Source==Catalog.SrcOkx)?"OKX 永续 · 24h":"永续按 24h，其余按来源");
+            _updatedText.Text=(string.IsNullOrEmpty(Hotkey)?"":Hotkey+"    ·    ")+
+                (last.Year<2000?"等待接收":"最近接收  "+Fmt.TimeLocal(last));
         }
 
-        // =============================================================== status
-        private static string SourceName(string s)
+        public void RecordAlert(string text)
         {
-            if (s == Catalog.SrcOkx) return "OKX";
-            if (s == Catalog.SrcYahoo) return "Yahoo Finance";
-            if (s == Catalog.SrcGold) return "黄金行情";
-            return s;
+            _notifications.Insert(0,DateTime.Now.ToString("HH:mm:ss")+"   "+text);
+            if (_notifications.Count>20) _notifications.RemoveAt(_notifications.Count-1);
+            _recent.Child=Ui.Txt("最近提醒  "+_notifications.Count,12,Palette.Warn,true);
+            if (!Searching) _recent.Visibility=Visibility.Visible;
+            ShowToast(text);
         }
 
-        private void SetStatus(string text, Brush dot, int kind)
-        {
-            _statusText.Text = text;
-            _statusDot.Fill = dot;
-            if (_statusKind == kind) return;
-            _statusKind = kind;
-            if (kind == 0)
-            {
-                _statusText.Foreground = Palette.B("#2F6152");
-            }
-            else if (kind == 1)
-            {
-                _statusText.Foreground = Palette.Warn;
-            }
-            else
-            {
-                _statusText.Foreground = Palette.Muted;
-            }
-        }
-
-        private void UpdateStatus()
+        public void ShowToast(string text)
         {
             if (!IsVisible) return;
-            var favorites = _state.SnapshotFavorites();
-            if (favorites.Length == 0)
-            {
-                SetStatus("等待添加自选", Palette.Muted, 2);
-                _updatedText.Text = "暂无行情";
-                _statusPill.ToolTip = "输入代码或名称添加行情；固定后的行情将显示在任务栏。";
-                return;
-            }
-            var active = new HashSet<string>(favorites.Select(f => f.Source), StringComparer.Ordinal);
-            var health = _service.SnapshotHealth().Where(h => active.Contains(h.Source)).ToArray();
-            DateTime last = DateTime.MinValue;
-            foreach (var h in health) if (h.LastSuccessUtc > last) last = h.LastSuccessUtc;
-            DateTime now = DateTime.UtcNow;
-            if (last == DateTime.MinValue)
-            {
-                SetStatus("正在连接行情…", Palette.Warn, 1);
-                _updatedText.Text = "等待首次更新…";
-            }
-            else if ((now - last).TotalSeconds <= 25)
-            {
-                SetStatus("实时行情", Palette.Down, 0);
-                _updatedText.Text = "最近更新 " + Fmt.TimeLocal(last);
-            }
-            else if (health.Any(h => !h.Succeeded && h.LastAttemptUtc >= last))
-            {
-                SetStatus("连接中断 · 正在重试", Palette.Warn, 1);
-                _updatedText.Text = "最后更新 " + Fmt.TimeLocal(last);
-            }
-            else
-            {
-                SetStatus("等待行情更新…", Palette.Muted, 2);
-                _updatedText.Text = "最后更新 " + Fmt.TimeLocal(last);
-            }
-            var errors = health.Where(h => !string.IsNullOrEmpty(h.LastError))
-                .Select(h => SourceName(h.Source) + "：" + h.LastError).ToArray();
-            _statusPill.ToolTip = "自动刷新：OKX 永续约 1.5 秒 · 美股约 6 秒 · 黄金约 6 秒\n数据来自公开行情接口，仅供参考" +
-                                   (errors.Length > 0 ? "\n\n" + string.Join("\n", errors) : "");
-        }
-
-        private void ShowToast(string text)
-        {
-            _toastText.Text = text;
-            _toast.Visibility = Visibility.Visible;
+            _toastText.Text=text;
+            _toast.Visibility=Visibility.Visible;
             _toastTimer.Stop();
             _toastTimer.Start();
         }
-
-        // ============================================================= keyboard
-        private void OnPreviewKeyDown(object sender, KeyEventArgs e)
+        private void ManualRefresh()
         {
-            if (e.Key == Key.Escape)
+            ShowToast("正在刷新行情…");
+            if (RefreshRequested!=null) RefreshRequested();
+        }
+        private void OnPreviewKeyDown(object sender,KeyEventArgs e)
+        {
+            if (e.Key==Key.Escape)
             {
-                if (!string.IsNullOrEmpty(_searchBox.Text))
-                {
-                    _searchBox.Text = "";
-                    _searchBox.Focus();
-                }
+                if (_searchBox.Text.Length>0) _searchBox.Text="";
+                else if (_detailId!=null) CloseDetail();
                 else HidePanel();
-                e.Handled = true;
             }
-            else if (e.Key == Key.Enter)
-            {
-                AddBest();
-                e.Handled = true;
-            }
-            else if (e.Key == Key.F5)
-            {
-                ShowToast("正在刷新实时行情…");
-                var handler = RefreshRequested;
-                if (handler != null) handler();
-                e.Handled = true;
-            }
-            else if (e.Key == Key.F && Keyboard.Modifiers == ModifierKeys.Control)
-            {
-                _searchBox.Focus();
-                _searchBox.SelectAll();
-                e.Handled = true;
-            }
+            else if (e.Key==Key.Enter && _searchBox.IsKeyboardFocused) AddBest();
+            else if (e.Key==Key.F5) ManualRefresh();
+            else if (e.Key==Key.F && Keyboard.Modifiers==ModifierKeys.Control) { _searchBox.Focus(); _searchBox.SelectAll(); }
+            else return;
+            e.Handled=true;
         }
     }
 }

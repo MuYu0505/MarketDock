@@ -19,7 +19,7 @@ namespace MarketDock
     /// from TradingView's OANDA feed with Gold-API as a price-only fallback.
     /// No credentials or trading permissions are needed and no orders are placed.
     /// </summary>
-    public sealed class QuoteService : IDisposable
+    public sealed partial class QuoteService : IDisposable
     {
         public const string OkxBase = "https://www.okx.com";
         private const string YahooBase = "https://query1.finance.yahoo.com";
@@ -42,16 +42,16 @@ namespace MarketDock
         public event Action HealthChanged;
         public event Action InstrumentsChanged;
 
-        public QuoteService(StateStore state)
+        public QuoteService(StateStore state, HttpMessageHandler transport = null)
         {
             _state = state;
-            var handler = new HttpClientHandler
+            var handler = transport ?? new HttpClientHandler
             {
                 AutomaticDecompression = DecompressionMethods.GZip | DecompressionMethods.Deflate,
                 UseCookies = false
             };
             _http = new HttpClient(handler);
-            _http.Timeout = TimeSpan.FromSeconds(15);
+            _http.Timeout = TimeSpan.FromSeconds(10);
             _http.DefaultRequestHeaders.TryAddWithoutValidation("User-Agent",
                 "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36");
             _http.DefaultRequestHeaders.TryAddWithoutValidation("Accept", "application/json,text/plain,*/*");
@@ -75,7 +75,8 @@ namespace MarketDock
                 Task.Run(() => OkxLoopAsync(token)),
                 Task.Run(() => YahooLoopAsync(token)),
                 Task.Run(() => GoldLoopAsync(token)),
-                Task.Run(() => InstrumentRefreshLoopAsync(token))
+                Task.Run(() => InstrumentRefreshLoopAsync(token)),
+                Task.Run(() => HistoryLoopAsync(token))
             };
         }
 
@@ -170,8 +171,7 @@ namespace MarketDock
                 }
                 else if (errors.Count < total)
                 {
-                    h.Succeeded = true;
-                    h.LastSuccessUtc = now;
+                    h.Succeeded = false;
                     h.LastError = "部分行情暂时不可用：" + string.Join("；", errors.Take(2).ToArray());
                 }
                 else
@@ -204,9 +204,21 @@ namespace MarketDock
 
         private void Publish(Quote quote)
         {
-            string ignored;
-            _itemErrors.TryRemove(quote.Id, out ignored);
-            lock (_sync) _quotes[quote.Id] = quote;
+            lock (_sync)
+            {
+                Quote previous;
+                if (_quotes.TryGetValue(quote.Id, out previous) &&
+                    quote.QuoteTimeUtc < previous.QuoteTimeUtc && previous.QuoteTimeUtc<=DateTime.UtcNow.AddSeconds(30)
+                    && quote.Source != Catalog.SrcGold)
+                {
+                    _itemErrors[quote.Id] = "数据源返回了更早的报价";
+                    return;
+                }
+                string ignored;
+                _itemErrors.TryRemove(quote.Id, out ignored);
+                _quotes[quote.Id] = quote;
+                UpdateHistory(quote);
+            }
             var handler = QuoteUpdated;
             if (handler != null) handler(quote);
         }
@@ -222,25 +234,49 @@ namespace MarketDock
         }
 
         // ------------------------------------------------------------------ OKX
-        private async Task OkxCycleAsync(CancellationToken ct)
+        private readonly SemaphoreSlim _okxGate = new SemaphoreSlim(1);
+        private readonly SemaphoreSlim _stockGate = new SemaphoreSlim(1);
+        private readonly SemaphoreSlim _goldGate = new SemaphoreSlim(1);
+        private readonly SemaphoreSlim _requests = new SemaphoreSlim(6);
+        private Task OkxCycleAsync(CancellationToken ct) { return CycleAsync(Catalog.SrcOkx, _okxGate, FetchOkxOneAsync, ct); }
+        private Task YahooCycleAsync(CancellationToken ct) { return CycleAsync(Catalog.SrcYahoo, _stockGate, FetchYahooOneAsync, ct); }
+        private Task GoldCycleAsync(CancellationToken ct) { return CycleAsync(Catalog.SrcGold, _goldGate, FetchGoldOneAsync, ct); }
+
+        private async Task CycleAsync(string source, SemaphoreSlim gate,
+            Func<FavoriteItem, CancellationToken, Task<Quote>> fetch, CancellationToken ct)
         {
-            var favs = _state.SnapshotFavorites().Where(f => f.Source == Catalog.SrcOkx).ToArray();
-            if (favs.Length == 0) return;
-            BeginCycle(Catalog.SrcOkx);
-            var errors = new ConcurrentBag<string>();
-            var tasks = favs.Select(async f =>
+            if (!gate.Wait(0)) return;
+            try
             {
-                try { Publish(await FetchOkxOneAsync(f, ct).ConfigureAwait(false)); }
-                catch (OperationCanceledException) { if (ct.IsCancellationRequested) throw; }
-                catch (Exception ex)
+                var favs = _state.SnapshotFavorites().Where(f => f.Source == source).ToArray();
+                if (favs.Length == 0) return;
+                BeginCycle(source);
+                var errors = new ConcurrentBag<string>();
+                await Task.WhenAll(favs.Select(async f =>
                 {
-                    string msg = FriendlyError(ex);
-                    _itemErrors[f.Id] = msg;
-                    errors.Add(f.Name + "：" + msg);
-                }
-            }).ToArray();
-            await Task.WhenAll(tasks).ConfigureAwait(false);
-            CompleteCycle(Catalog.SrcOkx, favs.Length, errors.ToList());
+                    await _requests.WaitAsync(ct).ConfigureAwait(false);
+                    try
+                    {
+                        var q = await fetch(f, ct).ConfigureAwait(false);
+                        ct.ThrowIfCancellationRequested();
+                        if (!_state.ContainsFavorite(f.Id)) return;
+                        if (!Fmt.IsValidPrice(q.Price)) throw new InvalidOperationException("无效报价");
+                        Publish(q);
+                        var issue = QuoteHealth.Problem(GetQuote(f.Id), GetItemError(f.Id), DateTime.UtcNow);
+                        if (issue != null) errors.Add(f.Name + " " + issue);
+                    }
+                    catch (Exception ex)
+                    {
+                        if (ct.IsCancellationRequested) throw;
+                        var msg = ex is OperationCanceledException ? "网络超时" : FriendlyError(ex);
+                        _itemErrors[f.Id] = msg;
+                        errors.Add(f.Name + " " + msg);
+                    }
+                    finally { _requests.Release(); }
+                })).ConfigureAwait(false);
+                CompleteCycle(source, favs.Length, errors.ToList());
+            }
+            finally { gate.Release(); }
         }
 
         private async Task<Quote> FetchOkxOneAsync(FavoriteItem f, CancellationToken ct)
@@ -266,14 +302,15 @@ namespace MarketDock
             double ask = Json.Num(d, "askPx");
             double volume = Json.Num(d, "volCcy24h", 0);
             double ts = Json.Num(d, "ts", 0);
+            if (Json.Str(d, "instId", f.Symbol) != f.Symbol) throw new InvalidOperationException("合约代码不匹配");
             if (double.IsNaN(price) || price <= 0) throw new InvalidOperationException("OKX 报价无效");
             DateTime now = DateTime.UtcNow;
-            DateTime quoteTime = ts > 1000000000000 ? FromUnixMs((long)ts) : now;
+            DateTime quoteTime = ts > 1000000000000 ? FromUnixMs((long)ts) : DateTime.MinValue;
             var q = new Quote
             {
                 Id = f.Id, Source = Catalog.SrcOkx, Price = price,
                 Open = open, High = high, Low = low, Bid = bid, Ask = ask, Volume = volume,
-                Currency = "USDT", MarketState = "交易中",
+                Currency = f.Symbol.Split('-')[1], MarketState = "交易中",
                 QuoteTimeUtc = quoteTime, ReceivedAtUtc = now
             };
             if (!double.IsNaN(open) && open > 0)
@@ -293,30 +330,9 @@ namespace MarketDock
         }
 
         // --------------------------------------------------------------- Yahoo
-        private async Task YahooCycleAsync(CancellationToken ct)
-        {
-            var favs = _state.SnapshotFavorites().Where(f => f.Source == Catalog.SrcYahoo).ToArray();
-            if (favs.Length == 0) return;
-            BeginCycle(Catalog.SrcYahoo);
-            var errors = new ConcurrentBag<string>();
-            var tasks = favs.Select(async f =>
-            {
-                try { Publish(await FetchYahooOneAsync(f, ct).ConfigureAwait(false)); }
-                catch (OperationCanceledException) { if (ct.IsCancellationRequested) throw; }
-                catch (Exception ex)
-                {
-                    string msg = FriendlyError(ex);
-                    _itemErrors[f.Id] = msg;
-                    errors.Add(f.Name + "：" + msg);
-                }
-            }).ToArray();
-            await Task.WhenAll(tasks).ConfigureAwait(false);
-            CompleteCycle(Catalog.SrcYahoo, favs.Length, errors.ToList());
-        }
-
         private async Task<Quote> FetchYahooOneAsync(FavoriteItem f, CancellationToken ct)
         {
-            string url = YahooBase + "/v8/finance/chart/" + Uri.EscapeDataString(f.Symbol) + "?interval=1m&range=1d&includePrePost=true";
+            string url = YahooBase + "/v8/finance/chart/" + Uri.EscapeDataString(f.Symbol) + "?interval=1m&range=1d&includePrePost=false";
             string body;
             using (var req = new HttpRequestMessage(HttpMethod.Get, url))
             {
@@ -337,6 +353,8 @@ namespace MarketDock
             if (results == null || results.Length == 0) throw new InvalidOperationException("Yahoo 没有返回该代码的行情");
             var result = Json.Obj(results[0]);
             var meta = Json.Sub(result, "meta");
+            if (!string.Equals(Json.Str(meta,"symbol",f.Symbol),f.Symbol,StringComparison.OrdinalIgnoreCase))
+                throw new InvalidOperationException("行情代码不匹配");
             double price = Json.Num(meta, "regularMarketPrice");
             if (double.IsNaN(price) || price <= 0) throw new InvalidOperationException("Yahoo 报价无效");
             double prev = Json.Num(meta, "chartPreviousClose", Json.Num(meta, "previousClose"));
@@ -359,7 +377,7 @@ namespace MarketDock
             }
             double ts = Json.Num(meta, "regularMarketTime", 0);
             DateTime now = DateTime.UtcNow;
-            DateTime quoteTime = ts > 1000000000 ? FromUnixSeconds((long)ts) : now;
+            DateTime quoteTime = ts > 1000000000 ? FromUnixSeconds((long)ts) : DateTime.MinValue;
             return new Quote
             {
                 Id = f.Id, Source = Catalog.SrcYahoo, Price = price,
@@ -369,7 +387,7 @@ namespace MarketDock
                 Bid = Json.Num(meta, "bid"), Ask = Json.Num(meta, "ask"),
                 Volume = Json.Num(meta, "regularMarketVolume", 0),
                 Currency = Json.Str(meta, "currency", "USD"),
-                MarketState = ComputeYahooMarketState(meta, f),
+                MarketState = ComputeYahooMarketState(meta, f), History = ParseYahoo(result),
                 QuoteTimeUtc = quoteTime, ReceivedAtUtc = now
             };
         }
@@ -378,7 +396,7 @@ namespace MarketDock
         {
             string kind = f.Kind ?? "";
             if (kind == "crypto") return "24/7 交易";
-            if (kind == "currency") return "24/5 交易";
+
             long now = NowUnix();
             var ctp = Json.Sub(meta, "currentTradingPeriod");
             if (ctp != null)
@@ -403,27 +421,6 @@ namespace MarketDock
         }
 
         // ---------------------------------------------------------------- Gold
-        private async Task GoldCycleAsync(CancellationToken ct)
-        {
-            var favs = _state.SnapshotFavorites().Where(f => f.Source == Catalog.SrcGold).ToArray();
-            if (favs.Length == 0) return;
-            BeginCycle(Catalog.SrcGold);
-            var errors = new ConcurrentBag<string>();
-            var tasks = favs.Select(async f =>
-            {
-                try { Publish(await FetchGoldOneAsync(f, ct).ConfigureAwait(false)); }
-                catch (OperationCanceledException) { if (ct.IsCancellationRequested) throw; }
-                catch (Exception ex)
-                {
-                    string msg = FriendlyError(ex);
-                    _itemErrors[f.Id] = msg;
-                    errors.Add(f.Name + "：" + msg);
-                }
-            }).ToArray();
-            await Task.WhenAll(tasks).ConfigureAwait(false);
-            CompleteCycle(Catalog.SrcGold, favs.Length, errors.ToList());
-        }
-
         private async Task<Quote> FetchGoldOneAsync(FavoriteItem f, CancellationToken ct)
         {
             Exception primaryError = null;
@@ -514,17 +511,7 @@ namespace MarketDock
                 catch (OperationCanceledException) { if (ct.IsCancellationRequested) break; }
                 catch { }
                 int waitMs = ok ? 6 * 60 * 60 * 1000 : 60000;
-                // If an old cache exists, the first refresh succeeded already; otherwise retry soon after a failure.
-                if (!ok)
-                {
-                    try { await Task.Delay(waitMs, ct).ConfigureAwait(false); }
-                    catch (OperationCanceledException) { break; }
-                }
-                else
-                {
-                    try { await Task.Delay(waitMs, ct).ConfigureAwait(false); }
-                    catch (OperationCanceledException) { break; }
-                }
+                if (!await DelayAsync(waitMs, ct).ConfigureAwait(false)) break;
             }
         }
 
@@ -589,7 +576,7 @@ namespace MarketDock
                 req.Headers.TryAddWithoutValidation("Referer", "https://finance.yahoo.com/");
                 using (var response = await _http.SendAsync(req, HttpCompletionOption.ResponseContentRead, ct).ConfigureAwait(false))
                 {
-                    if (!response.IsSuccessStatusCode) return output;
+                    response.EnsureSuccessStatusCode();
                     body = await response.Content.ReadAsStringAsync().ConfigureAwait(false);
                 }
             }
@@ -694,13 +681,13 @@ namespace MarketDock
         private static DateTime FromUnixMs(long ms)
         {
             try { return new DateTime(1970, 1, 1, 0, 0, 0, DateTimeKind.Utc).AddMilliseconds(ms); }
-            catch { return DateTime.UtcNow; }
+            catch { return DateTime.MinValue; }
         }
 
         private static DateTime FromUnixSeconds(long seconds)
         {
             try { return new DateTime(1970, 1, 1, 0, 0, 0, DateTimeKind.Utc).AddSeconds(seconds); }
-            catch { return DateTime.UtcNow; }
+            catch { return DateTime.MinValue; }
         }
 
         private static long NowUnix()

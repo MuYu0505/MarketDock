@@ -1,27 +1,15 @@
-MarketDock 行情条 v1.1.0 — Windows 任务栏实时行情
-GitHub: https://github.com/MuYu0505/MarketDock
+MarketDock 2.0  ·  Windows 行情条
 
-一、免安装直接运行
-    双击本文件夹里的 MarketDock.exe 即可。
+解压后，可直接双击 MarketDock.exe。安装到当前用户目录并建立桌面及开始菜单快捷方式，可在解压目录的 PowerShell 中运行
+powershell -ExecutionPolicy Bypass -File .\install.ps1
 
-二、安装到本机并开机自启（不需要管理员权限）
-    在本文件夹打开 PowerShell（可在地址栏输入 powershell 回车），运行：
-        powershell -ExecutionPolicy Bypass -File .\install.ps1
-    安装到 %LOCALAPPDATA%\Programs\MarketDock，并创建开始菜单快捷方式、开机启动项。
+双击桌面的 MarketDock 或按 Ctrl + Alt + M 唤起。快捷键冲突时请看面板底部。
+Ctrl + F 搜索，星标固定到任务栏，点击报价查看分钟 K 线，铃铛设置提醒与分组。
+请核对永续、美股、ETF 等市场标签。涨跌幅提醒填正数，满足即通知一次。
+右键行情条切换紧凑、悬浮、开机自启，或彻底退出。点击 × 仅收起面板。
 
-三、卸载
-        powershell -ExecutionPolicy Bypass -File .\uninstall.ps1
-    如要同时删除自选与设置：
-        powershell -ExecutionPolicy Bypass -File .\uninstall.ps1 -PurgeData
+Windows 11 优先使用左侧空位显示两行行情。右键选择「任务栏适配检测…」可查看当前模式和空位。
+详细说明见 使用说明.html。行情可能延迟，通知需要程序运行并受系统设置影响。
 
-说明：
-  - 需要 Windows 10/11 64 位，系统自带 .NET Framework 4.8。
-  - 行情来自公开接口，可能有延迟，仅供参考，不构成投资建议。
-  - 程序未做商业代码签名；Windows SmartScreen 首次运行可能提示“未知发布者”，
-    选择“更多信息 → 仍要运行”即可。源码在本仓库 src/ 中，可自行用 build.ps1 编译。
-  - 完整图文说明见 README.md、使用说明.html 和 screenshots/。
-
-  Windows 11 提示：
-  - 新版任务栏会直接测量真实的程序按钮与托盘边界；若看不到行情条，右键托盘图标选“任务栏适配检测…”查看原因。
-  - 在“设置 → 个性化 → 任务栏”关闭“小组件”（天气 / 温度）后，行情条会自动隐藏 MarketDock 标识，
-    用任务栏左侧空位并排显示 4 条紧凑行情；否则会自动悬浮在任务栏正上方，不会覆盖按钮。
+卸载时默认保留自选与设置。在解压目录中运行
+powershell -ExecutionPolicy Bypass -File .\uninstall.ps1

@@ -26,7 +26,7 @@ namespace MarketDock
         private bool _disposed;
         private bool _manualRefreshing;
 
-        public AppController(Application app)
+        public AppController(Application app, bool showPanel)
         {
             _app = app;
             _dispatcher = app.Dispatcher;
@@ -41,7 +41,7 @@ namespace MarketDock
             _state = new StateStore();
             _state.EnsureSaved();
             _service = new QuoteService(_state);
-            _bar = new TickerBarWindow(_state, id => _service.GetQuote(id));
+            _bar = new TickerBarWindow(_state, _service.GetQuote, _service.GetItemError);
             _popup = new MarketPopupWindow(_state, _service);
             _tray = new TrayHost(AutoStartManager.IsEnabled());
 
@@ -55,6 +55,8 @@ namespace MarketDock
             _tray.ShowPanelRequested += ShowPopupFromTray;
             _tray.RefreshRequested += OnRefreshRequested;
             _tray.DiagnosticsRequested += OnDiagnosticsRequested;
+            _tray.ToggleCompact += ()=>_state.SetDisplay(_state.State.LightTheme,!_state.State.Compact,_state.State.Floating);
+            _tray.ToggleFloating += ()=>_state.SetDisplay(_state.State.LightTheme,_state.State.Compact,!_state.State.Floating);
             _tray.AutoStartRequested += OnAutoStartRequested;
             _tray.HelpRequested += OnHelpRequested;
             _tray.ExitRequested += OnExitRequested;
@@ -62,13 +64,20 @@ namespace MarketDock
             _state.Changed += OnStateChanged;
             _service.QuoteUpdated += q => _dispatcher.BeginInvoke(new Action(() =>
             {
+                if (_exiting || !ReferenceEquals(q,_service.GetQuote(q.Id))) return;
+                string alert=_state.CheckAlert(q,_service.GetItemError(q.Id),DateTime.UtcNow);
+                if (alert!=null)
+                {
+                    _tray.ShowAlert(alert);
+                    _popup.RecordAlert(alert);
+                }
                 _bar.UpdateQuote(q);
                 _popup.UpdateQuote(q);
             }));
             _service.HealthChanged += () => _dispatcher.BeginInvoke(new Action(() =>
             {
                 _popup.RefreshHealthUi();
-                UpdateTrayChecks();
+                _bar.RefreshHealth();
             }));
             _service.InstrumentsChanged += () => _dispatcher.BeginInvoke(new Action(() =>
             {
@@ -78,6 +87,8 @@ namespace MarketDock
             SetupShowSignal();
             _bar.RefreshFromState();
             _bar.Show();
+            _popup.Hotkey=_bar.Hotkey;
+            if (showPanel) _dispatcher.BeginInvoke(DispatcherPriority.ContextIdle,new Action(ShowPopupFromTray));
             _bar.RefreshFromState();
             UpdateTrayChecks();
             _service.Start();
@@ -124,6 +135,7 @@ namespace MarketDock
             _bar.RefreshFromState();
             _popup.RefreshFavorites();
             UpdateTrayChecks();
+            if (_state.SaveFailed) _tray.ShowError("设置未能写入磁盘，重启后可能丢失。");
             AppLog.Write("StateChanged favorites=" + _state.SnapshotFavorites().Length +
                          " pinned=" + _state.SnapshotPinnedIds().Length);
         }
@@ -158,6 +170,7 @@ namespace MarketDock
             var dockRefresh = _bar.RefreshDockNowAsync();
             if (_popup.IsVisible) { _popup.Activate(); return; }
             _popup.ShowPanel(_bar, null);
+            AppLog.Write("Panel visible=" + _popup.IsVisible + " hotkey=" + _bar.Hotkey);
         }
 
         private async void OnRefreshRequested()
@@ -212,7 +225,7 @@ namespace MarketDock
 
         private void UpdateTrayChecks()
         {
-            try { _tray.UpdateChecks(AutoStartManager.IsEnabled()); } catch { }
+            try { _tray.UpdateChecks(AutoStartManager.IsEnabled(),_state.State.Compact,_state.State.Floating,_bar.Hotkey); } catch { }
         }
 
         private void OnExitRequested()

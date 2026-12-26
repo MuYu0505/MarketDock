@@ -19,6 +19,7 @@ namespace MarketDock
         public string DataDir { get { return _dataDir; } }
         public string StatePath { get { return _statePath; } }
         public event Action Changed;
+        public bool SaveFailed { get; private set; }
 
         public StateStore(string dataDir = null)
         {
@@ -71,7 +72,7 @@ namespace MarketDock
         {
             var state = new AppState
             {
-                Version = 1, AutoStart = true, ShowBand = true,
+                Version = 2, AutoStart = true, ShowBand = true,
                 Favorites = Catalog.CreateDefaults(),
                 PinnedIds = Catalog.DefaultPinnedIds().ToList()
             };
@@ -99,6 +100,7 @@ namespace MarketDock
             try
             {
                 Directory.CreateDirectory(_dataDir);
+                State.Version = 2;
                 string tmp = _statePath + ".tmp";
                 File.WriteAllText(tmp, NewSerializer().Serialize(State), new UTF8Encoding(false));
                 if (File.Exists(_statePath))
@@ -111,9 +113,11 @@ namespace MarketDock
                     }
                 }
                 else File.Move(tmp, _statePath);
+                SaveFailed = false;
             }
             catch (Exception ex)
             {
+                SaveFailed = true;
                 try { File.AppendAllText(Path.Combine(_dataDir, "state-save-error.txt"), DateTime.Now.ToString("s") + " " + ex + Environment.NewLine, Encoding.UTF8); } catch { }
             }
         }
@@ -298,6 +302,55 @@ namespace MarketDock
                 State.PinPanel = pinned;
                 SaveLocked();
             }
+        }
+
+        public void SetDisplay(bool light, bool compact, bool floating)
+        {
+            lock (_sync)
+            {
+                State.LightTheme = light;
+                State.Compact = compact;
+                State.Floating = floating;
+                SaveLocked();
+            }
+            RaiseChanged();
+        }
+
+        public void SetFloatPosition(double x, double y)
+        {
+            lock (_sync) { State.FloatX = x; State.FloatY = y; SaveLocked(); }
+        }
+
+        public void SetPreferences(string id, string group, AlertRule alerts)
+        {
+            lock (_sync)
+            {
+                var item = State.Favorites.Find(f => f.Id == id);
+                if (item == null) return;
+                item.Group = (group ?? "").Trim();
+                item.Alerts = alerts != null && alerts.Any() ? alerts.Copy() : null;
+                SaveLocked();
+            }
+            RaiseChanged();
+        }
+
+        // Every threshold is independent. Consume it before sending the notification.
+        public string CheckAlert(Quote q, string error, DateTime now)
+        {
+            if (q == null || !QuoteHealth.CanAlert(q, error, now)) return null;
+            string message;
+            lock (_sync)
+            {
+                var f = State.Favorites.Find(x => x.Id == q.Id);
+                if (f == null || f.Alerts == null) return null;
+                message = f.Alerts.Consume(q);
+                if (message == null) return null;
+                if (!f.Alerts.Any()) f.Alerts = null;
+                message = f.Symbol + "  " + Fmt.Price(q.Price, f) + "  " + message;
+                SaveLocked();
+            }
+            RaiseChanged();
+            return message;
         }
 
         private void RaiseChanged()

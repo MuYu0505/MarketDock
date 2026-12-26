@@ -15,23 +15,31 @@ using System.Windows.Threading;
 namespace MarketDock
 {
     /// <summary>
-    /// A compact paper-ticket price strip. On Windows 11 it prefers the logo-free compact
-    /// layout in the taskbar's left free stretch (the old Widgets/weather tile), then a
-    /// regular taskbar slot, and finally a floating strip just above the taskbar.
+    /// A responsive price strip that sits in the taskbar's free stretch.
+    /// Pinned instruments can be reordered by dragging a quote left or right.
     /// </summary>
     public sealed class TickerBarWindow : Window
     {
-        private const double ChipW = 180;
-        private const double CompactSelfW = 52;
-        private const double CompactChipMinW = 84;
-        private const double CompactChipMaxW = 132;
-        private const double OverflowW = 50;
-        private const double SelfW = 84;
-        private const double RootPad = 10; // 2px border + 8px horizontal padding
+        private const double OverflowW = 42;
+        private const double RootPad = 10;
+        private double BrandW { get { return _hideBrand ? 0 : _compact ? 36 : 124; } }
+        private double SelfW { get { return _leftDock ? 52 : _compact ? 30 : 66; } }
+        private double ChipW { get { return _leftDock ? _leftChipWidth : _compact ? 149 : 188; } }
+        private const double MinLeftChipWidth = 84;
+        private const double MaxLeftChipWidth = 132;
+        private double _leftChipWidth = MinLeftChipWidth;
+        private bool _compact, _floating, _leftDock, _hideBrand;
+        private bool _moving, _closed;
+        private Point? _brandDown;
+        private readonly Func<string,string> _errorLookup;
+        private const int HotkeyId = 0x4D44;
+        public string Hotkey { get; private set; }
+        public bool IsFloating { get { return _floating; } }
 
         private readonly StateStore _state;
         private readonly Func<string, Quote> _quoteLookup;
         private readonly Border _root;
+        private readonly ActionBorder _brandButton;
         private readonly ActionBorder _selfButton;
         private readonly StackPanel _selfContent;
         private readonly StackPanel _stack;
@@ -45,10 +53,6 @@ namespace MarketDock
         private bool _built;
         private int _builtShown = -1;
         private int _builtHidden = -1;
-        private bool _builtCompact;
-        private double _builtChipWidth = -1;
-        private bool _compactLayout;
-        private double _compactChipWidth = CompactChipMinW;
         private bool _docking;
         private bool _selfHover;
         private bool _popupOpen;
@@ -62,10 +66,11 @@ namespace MarketDock
         public event Action<string> OpenRequested;
         public event Action<string, int> MoveRequested;
 
-        public TickerBarWindow(StateStore state, Func<string, Quote> quoteLookup)
+        public TickerBarWindow(StateStore state, Func<string, Quote> quoteLookup, Func<string,string> errorLookup = null)
         {
             _state = state;
             _quoteLookup = quoteLookup;
+            _errorLookup = errorLookup ?? (id=>null);
             Title = "MarketDock 行情条";
             WindowStyle = WindowStyle.None;
             AllowsTransparency = true;
@@ -87,7 +92,7 @@ namespace MarketDock
             _root = new Border
             {
                 Background = Palette.Paper,
-                BorderBrush = Palette.B("#C6B99F"),
+                BorderBrush = Palette.Line,
                 BorderThickness = new Thickness(1),
                 CornerRadius = new CornerRadius(6),
                 Margin = new Thickness(0, 4, 0, 4),
@@ -99,6 +104,7 @@ namespace MarketDock
             _root.Effect = Ui.Shadow(10, 0.32, 1, 270);
             Content = _root;
 
+            _brandButton = BuildBrandButton();
             _selfContent = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
             _selfButton = new ActionBorder
             {
@@ -114,12 +120,26 @@ namespace MarketDock
             PreviewMouseMove += OnPreviewMouseMove;
             PreviewMouseLeftButtonUp += OnPreviewMouseLeftButtonUp;
 
+            _stack.Children.Add(_brandButton);
             _stack.Children.Add(_selfButton);
+            ToolTipService.SetInitialShowDelay(_brandButton, 650);
+            ToolTipService.SetShowDuration(_brandButton, 10000);
+            _brandButton.ToolTip = "MarketDock · 点击打开自选，右键切换模式";
             ToolTipService.SetInitialShowDelay(_selfButton, 500);
 
             _timer = new DispatcherTimer(DispatcherPriority.Background);
             _timer.Interval = TimeSpan.FromMilliseconds(1800);
-            _timer.Tick += async (s, e) => await RefreshDockAsync();
+            _timer.Tick += async (s, e) =>
+            {
+                // A busy Explorer must not leave the strip parked off-screen at startup.
+                if (_docking && _metrics==null)
+                {
+                    _metrics = new TaskbarMetrics();
+                    ApplyLayout(_metrics,true);
+                }
+                RefreshHealth();
+                await RefreshDockAsync();
+            };
             // Shell_TrayWnd is also topmost. Whenever the user clicks the taskbar (or a Start
             // menu / flyout brings it forward), Windows can put the taskbar above us in the
             // topmost band. Re-assert without activation so the price strip can never hide below it.
@@ -132,7 +152,8 @@ namespace MarketDock
                 _zTimer.Start();
                 var startupMeasure = RefreshDockAsync();
             };
-            Closed += (s, e) => { _timer.Stop(); _zTimer.Stop(); };
+            Closed += (s, e) => { _closed=true; _timer.Stop(); _zTimer.Stop(); };
+            Closing += (s,e) => { if (!string.IsNullOrEmpty(Hotkey)) UnregisterHotKey(_hwnd,HotkeyId); };
         }
 
         private void OnSourceInitialized(object sender, EventArgs e)
@@ -141,11 +162,35 @@ namespace MarketDock
             {
                 IntPtr hwnd = new WindowInteropHelper(this).Handle;
                 _hwnd = hwnd;
+                HwndSource.FromHwnd(hwnd).AddHook(HandleHotkey);
+                foreach (char key in new[]{'M','K'})
+                {
+                    if (RegisterHotKey(hwnd, HotkeyId, 0x4003, key))
+                    {
+                        Hotkey="Ctrl + Alt + "+key;
+                        break;
+                    }
+                }
+                if (Hotkey==null) AppLog.Write("No free keyboard shortcut for MarketDock");
                 int ex = GetWindowLong(hwnd, -20);
                 if (!RuntimeConfig.ShowInTaskbar)
                     SetWindowLong(hwnd, -20, ex | 0x00000080); // WS_EX_TOOLWINDOW: not in Alt+Tab
             }
             catch { }
+        }
+
+        [System.Runtime.InteropServices.DllImport("user32.dll")]
+        private static extern bool RegisterHotKey(IntPtr hwnd,int id,uint modifiers,uint key);
+        [System.Runtime.InteropServices.DllImport("user32.dll")]
+        private static extern bool UnregisterHotKey(IntPtr hwnd,int id);
+        private IntPtr HandleHotkey(IntPtr hwnd,int msg,IntPtr wParam,IntPtr lParam,ref bool handled)
+        {
+            if (msg==0x0312 && wParam.ToInt32()==HotkeyId)
+            {
+                handled=true;
+                Dispatcher.BeginInvoke(new Action(()=>RaiseOpen(null)));
+            }
+            return IntPtr.Zero;
         }
 
         [System.Runtime.InteropServices.DllImport("user32.dll")]
@@ -216,25 +261,63 @@ namespace MarketDock
             catch { }
         }
 
+        private ActionBorder BuildBrandButton()
+        {
+            var button = new ActionBorder {
+                Width=BrandW,Height=28,Background=Brushes.Transparent,CornerRadius=new CornerRadius(5)
+            };
+            AutomationProperties.SetName(button,"MarketDock，打开自选行情");
+            Ui.Clickable(button,()=>RaiseOpen(null));
+            Ui.Hover(button,h=>button.Background=h?Palette.PanelHover:Brushes.Transparent);
+            button.PreviewMouseLeftButtonDown+=(s,e)=>{ if (_floating) _brandDown=e.GetPosition(this); };
+            button.MouseMove+=(s,e)=>{
+                if (!_floating || _moving || !_brandDown.HasValue || e.LeftButton!=MouseButtonState.Pressed) return;
+                if ((e.GetPosition(this)-_brandDown.Value).Length < 4) return;
+                _brandDown=null;
+                _moving=true;
+                try { DragMove(); _state.SetFloatPosition(Left,Top); }
+                catch (InvalidOperationException) { }
+                finally { _moving=false; if (_metrics!=null) ApplyLayout(_metrics,false); }
+            };
+            return button;
+        }
+
+        private void RefreshBrand()
+        {
+            var logo=Ui.Box(Ui.Icon(IconData.Trend,14,Palette.OnInverse),Palette.Inverse,6,new Thickness(0));
+            logo.Width=logo.Height=22;
+            var label=Ui.Txt("MarketDock",13.5,Palette.Ink,true,true);
+            label.Margin=new Thickness(6,0,0,1);
+            var content=_compact?Ui.Line(logo):Ui.Line(logo,label);
+            content.HorizontalAlignment=HorizontalAlignment.Center;
+            _brandButton.Child=content;
+            _brandButton.Width=BrandW;
+            _brandButton.Visibility=_hideBrand?Visibility.Collapsed:Visibility.Visible;
+            _brandButton.Cursor=_floating?Cursors.SizeAll:Cursors.Hand;
+            _brandButton.ToolTip=_floating?"悬浮行情 · 拖动图标移动，右键切换模式":"MarketDock · 右键切换模式";
+            _selfButton.Width=SelfW;
+            _selfButton.Height=_leftDock?36:28;
+            _selfContent.HorizontalAlignment=HorizontalAlignment.Center;
+            UpdateSelfStyle();
+        }
+
         private void UpdateSelfStyle()
         {
             if (_selfButton == null || _selfContent == null) return;
-            _selfButton.Width = _compactLayout ? CompactSelfW : SelfW;
-            _selfButton.Height = _compactLayout ? 36 : 28;
             _selfContent.Children.Clear();
             Brush fg;
             if (_popupOpen)
             {
-                _selfButton.Background = _selfHover ? Palette.B("#354940") : Palette.Inverse;
-                fg = Palette.B("#E6D2A4");
+                _selfButton.Background = _selfHover ? Palette.InverseHover : Palette.Inverse;
+                fg = Palette.OnInverse;
             }
             else
             {
-                _selfButton.Background = _selfHover ? Palette.B("#E8DFCF") : Brushes.Transparent;
+                _selfButton.Background = _selfHover ? Palette.PanelHover : Brushes.Transparent;
                 fg = Palette.AccentDeep;
             }
-            var label = Ui.Txt("自选", _compactLayout ? 11.0 : 11.8, fg, true);
-            _selfContent.Children.Add(label);
+            var label = Ui.Txt("自选", 11.8, fg, true);
+            if (!_compact || _leftDock) _selfContent.Children.Add(label);
             var glyph = Ui.Icon(IconData.ChevronUp, 12, fg);
             ((FrameworkElement)glyph).Margin = new Thickness(2, 0, 0, 0);
             _selfContent.Children.Add(glyph);
@@ -274,11 +357,12 @@ namespace MarketDock
 
         private async Task RefreshDockAsync()
         {
-            if (_docking) return;
+            if (_docking || _closed) return;
             _docking = true;
             try
             {
                 var m = await Task.Run(() => TaskbarGeometry.Measure());
+                if (_closed) return;
                 bool changed = _metrics == null || _metrics.Key != m.Key;
                 _metrics = m;
                 if (changed)
@@ -288,112 +372,104 @@ namespace MarketDock
                                  " leftBoundary=" + m.LeftBoundary + " leftGap=" + m.LeftGapWidth +
                                  " trayLeft=" + m.TrayLeft + " band=" + m.BandMinLeft + ".." + m.BandMaxRight +
                                  (string.IsNullOrEmpty(m.Reason) ? "" : " note=" + m.Reason));
-                if (changed || !_built) ApplyLayout(m, changed || !_built);
+                if (!_dragActive && !_moving) ApplyLayout(m, !_built);
             }
-            catch { }
+            catch (Exception ex)
+            {
+                if (!_closed && (_metrics==null || _metrics.Usable))
+                {
+                    AppLog.Write("Dock fallback " + ex.Message);
+                    _metrics=new TaskbarMetrics();
+                    ApplyLayout(_metrics,true);
+                }
+            }
             finally { _docking = false; }
         }
 
-        private static double NaturalWidth(int shown, bool overflow)
+        private double NaturalWidth(int shown, bool overflow)
         {
-            return RootPad + SelfW + (shown * ChipW) + (overflow ? OverflowW : 0);
-        }
-
-        private static double CompactNaturalWidth(int shown, bool overflow, double chipWidth)
-        {
-            return RootPad + CompactSelfW + (shown * chipWidth) + (overflow ? OverflowW : 0);
+            return RootPad + BrandW + SelfW + (shown * ChipW) + (overflow ? OverflowW : 0);
         }
 
         private void ApplyLayout(TaskbarMetrics m, bool rebuild)
         {
-            if (m == null) return;
-            if (_suppressedByFullscreen)
+            if (m==null || _closed || _moving || _dragActive) return;
+            if (_suppressedByFullscreen || !_state.State.ShowBand)
             {
                 if (IsVisible) Hide();
                 return;
             }
-            if (!_state.State.ShowBand || !m.Usable)
+            var dpi=VisualTreeHelper.GetDpi(this);
+            var work=SystemParameters.WorkArea;
+            double room=m.AvailableWidth/dpi.DpiScaleX-3;
+            int total=_pinnedItems.Count;
+            bool oldCompact=_compact, oldFloat=_floating, oldLeft=_leftDock, oldHide=_hideBrand;
+            double oldWidth=ChipW;
+            _compact=_state.State.Compact;
+            _floating=_state.State.Floating || !m.Usable || m.IsFloating || m.Height/dpi.DpiScaleY < 30 ||
+                m.TaskbarTop/dpi.DpiScaleY > work.Bottom+8;
+            // Explorer gives us physical pixel bounds. Compute the layout in WPF DIPs.
+            double leftRoom=(m.LeftGapWidth-2*TaskbarGeometry.CompactLeftMargin)/dpi.DpiScaleX;
+            _leftDock=!_floating && m.IsCompactLeft && leftRoom>=TaskbarGeometry.MinCompactDockWidth
+                && m.Height/dpi.DpiScaleY>=38;
+            _hideBrand=m.IsWindows11 && !_floating;
+            if (_leftDock)
             {
-                if (IsVisible) Hide();
-                return;
+                _compact=true;
+                room=leftRoom;
+                _leftChipWidth=MinLeftChipWidth;
             }
-            int total = _pinnedItems.Count;
-            bool compact = m.IsCompactLeft;
-            if (_compactLayout != compact)
+            else if (!_floating)
             {
-                _compactLayout = compact;
-                UpdateSelfStyle();
+                if (NaturalWidth(total,false)>room) _compact=true;
+                int min=Math.Min(1,total);
+                if (NaturalWidth(min,total>min)>room) _floating=true;
             }
-            // Win11's preferred mode uses the left free stretch with a logo-free,
-            // two-line quote tile. A floating fallback has nearly the full taskbar
-            // width available and can also show every pinned quote.
-            int layoutWidth = m.IsFloating
-                ? Math.Max(0, m.TaskbarRight - m.TaskbarLeft - (2 * TaskbarGeometry.FloatingMargin))
-                : (compact ? Math.Max(0, m.LeftGapWidth - (2 * TaskbarGeometry.CompactLeftMargin)) : m.AvailableWidth);
-            int shown = total;
-            double chipWidth = compact ? CompactChipMinW : ChipW;
-            if (compact)
+            if (_floating)
             {
-                while (shown > 0 && CompactNaturalWidth(shown, shown < total, CompactChipMinW) > layoutWidth) shown--;
-                int visibleRight = total - shown;
-                if (shown > 0)
-                {
-                    double forChips = layoutWidth - RootPad - CompactSelfW - (visibleRight > 0 ? OverflowW : 0);
-                    chipWidth = Math.Min(CompactChipMaxW, Math.Floor((forChips / shown) * 2.0) / 2.0);
-                    if (chipWidth < CompactChipMinW) chipWidth = CompactChipMinW;
-                }
+                _hideBrand=false;
+                room=work.Width-2*TaskbarGeometry.FloatingMargin;
+                _compact=_state.State.Compact || !_state.State.Floating;
+                if (NaturalWidth(total,false)>room) _compact=true;
+            }
+            int shown=total;
+            while (shown>0 && NaturalWidth(shown,shown<total)>room) shown--;
+            int hidden=total-shown;
+            if (_leftDock && shown>0)
+            {
+                double perChip=(room-RootPad-SelfW-(hidden>0?OverflowW:0))/shown;
+                _leftChipWidth=Math.Min(MaxLeftChipWidth,Math.Floor(perChip*2)/2);
+            }
+            double natural=NaturalWidth(shown,hidden>0);
+            if (oldLeft!=_leftDock || oldHide!=_hideBrand || oldWidth!=ChipW) rebuild=true;
+            if (rebuild || !_built || _builtShown!=shown || _builtHidden!=hidden || oldCompact!=_compact || oldFloat!=_floating)
+            {
+                RefreshBrand();
+                RebuildContent(_pinnedItems.Take(shown).Select(f=>f.Id).ToList(),hidden);
+                _built=true; _builtShown=shown; _builtHidden=hidden;
+            }
+            Width=natural;
+            Height=_floating?42:m.Height/dpi.DpiScaleY;
+            double inset=Math.Min(4,Math.Max(0,(Height-(_leftDock?38:30))/2));
+            _root.Margin=new Thickness(0,inset,0,inset);
+            _selfButton.ToolTip="打开自选行情 · "+CurrentModeLabel;
+            if (_floating)
+            {
+                Left=Math.Max(work.Left,Math.Min(_state.State.FloatX??work.Right-Width-TaskbarGeometry.FloatingMargin,work.Right-Width));
+                Top=Math.Max(work.Top,Math.Min(_state.State.FloatY??work.Bottom-Height-TaskbarGeometry.FloatingGap,work.Bottom-Height));
             }
             else
             {
-                while (shown > 0 && NaturalWidth(shown, shown < total) > layoutWidth - 6) shown--;
+                Left=_leftDock ? (m.TaskbarLeft+TaskbarGeometry.CompactLeftMargin)/dpi.DpiScaleX
+                    : m.BandMaxRight/dpi.DpiScaleX-natural;
+                Top=m.TaskbarTop/dpi.DpiScaleY;
             }
-            int hidden = total - shown;
-            double natural = compact
-                ? CompactNaturalWidth(shown, hidden > 0, chipWidth)
-                : NaturalWidth(shown, hidden > 0);
-            if (natural > layoutWidth)
-            {
-                if (IsVisible) Hide();
-                return;
-            }
-            if (rebuild || !_built || _builtShown != shown || _builtHidden != hidden ||
-                _builtCompact != compact || Math.Abs(_builtChipWidth - chipWidth) > 0.1)
-            {
-                _compactChipWidth = chipWidth;
-                RebuildContent(_pinnedItems.Take(shown).Select(f => f.Id).ToList(), hidden, compact);
-                _built = true;
-                _builtShown = shown;
-                _builtHidden = hidden;
-                _builtCompact = compact;
-                _builtChipWidth = chipWidth;
-            }
-            if (m.IsFloating)
-            {
-                // Prefer the right edge just above the tray, but keep the full strip on the
-                // taskbar's monitor if the taskbar itself does not span the whole width.
-                Left = Math.Max(m.TaskbarLeft + TaskbarGeometry.FloatingMargin,
-                    m.TaskbarRight - TaskbarGeometry.FloatingMargin - natural);
-                Top = Math.Max(0, m.TaskbarTop - m.Height - TaskbarGeometry.FloatingGap);
-            }
-            else if (compact)
-            {
-                Left = m.TaskbarLeft + TaskbarGeometry.CompactLeftMargin;
-                Top = m.TaskbarTop;
-            }
-            else
-            {
-                Left = m.BandMaxRight - natural;
-                Top = m.TaskbarTop;
-            }
-            Width = natural;
-            Height = m.Height;
             Opacity = 1;
-            _selfButton.ToolTip = "打开自选行情 · " + m.ModeLabel + "\n点击任意行情也可打开自选";
             if (!IsVisible) Show();
             EnsureAboveTaskbar();
         }
 
-        private void RebuildContent(List<string> shownIds, int hidden, bool compact)
+        private void RebuildContent(List<string> shownIds, int hidden)
         {
             _stack.Children.Clear();
             _chips.Clear();
@@ -402,6 +478,7 @@ namespace MarketDock
             _dragId = null;
             _dragActive = false;
             _dragOriginalIndex = -1;
+            _stack.Children.Add(_brandButton);
             var seen = new HashSet<string>();
             var lookup = _pinnedItems.GroupBy(f => f.Id).ToDictionary(g => g.Key, g => g.First());
             foreach (string id in shownIds)
@@ -409,8 +486,8 @@ namespace MarketDock
                 if (!seen.Add(id)) continue;
                 FavoriteItem item;
                 if (!lookup.TryGetValue(id, out item)) continue;
-                var chip = new TickerChip(item, _quoteLookup(item.Id), RaiseOpen, compact,
-                    compact ? _compactChipWidth : ChipW);
+                var chip = new TickerChip(item, RaiseOpen, ChipW, _compact, _leftDock);
+                chip.SetQuote(_quoteLookup(item.Id),_errorLookup(item.Id));
                 _chips[item.Id] = chip;
                 _shownIds.Add(item.Id);
                 _stack.Children.Add(chip);
@@ -419,13 +496,13 @@ namespace MarketDock
             {
                 var more = new ActionBorder
                 {
-                    Width = OverflowW, Height = compact ? 36 : 28, CornerRadius = new CornerRadius(4),
+                    Width = OverflowW, Height = 28, CornerRadius = new CornerRadius(4),
                     Background = Brushes.Transparent, Child = Ui.Txt("+" + hidden, 11.5, Palette.Muted, true, true),
                     VerticalAlignment = VerticalAlignment.Center
                 };
                 AutomationProperties.SetName(more, "查看另外 " + hidden + " 个已固定的行情");
                 Ui.Clickable(more, () => RaiseOpen(null));
-                Ui.Hover(more, h => more.Background = h ? Palette.B("#E8DFCF") : Brushes.Transparent);
+                Ui.Hover(more, h => more.Background = h ? Palette.PanelHover : Brushes.Transparent);
                 more.ToolTip = "还有 " + hidden + " 个已固定行情，打开自选查看全部";
                 _stack.Children.Add(more);
             }
@@ -451,6 +528,7 @@ namespace MarketDock
         private void OnPreviewMouseLeftButtonDown(object sender, MouseButtonEventArgs e)
         {
             if (e.ChangedButton != MouseButton.Left || _dragActive) return;
+            _brandDown=null;
             Point p = e.GetPosition(this);
             TickerChip chip = FindChipAtWindowX(p.X);
             if (chip == null) { _dragCandidateId = null; return; }
@@ -524,6 +602,7 @@ namespace MarketDock
 
         private void OnPreviewMouseLeftButtonUp(object sender, MouseButtonEventArgs e)
         {
+            _brandDown=null;
             if (e.ChangedButton != MouseButton.Left) return;
             if (_dragActive)
             {
@@ -568,14 +647,29 @@ namespace MarketDock
             }
         }
 
-        /// <summary>
-        /// Human-readable snapshot for the tray's "任务栏适配检测…" entry. It reports the
-        /// OS/build, the real occupied bounds read from the Win11 taskbar, the selected
-        /// docked/floating mode and the ticker's actual on-screen rectangle.
-        /// </summary>
+        /// <summary>Update one chip without rebuilding the bar.</summary>
+        public void UpdateQuote(Quote quote)
+        {
+            if (quote == null) return;
+            TickerChip chip;
+            if (_chips.TryGetValue(quote.Id, out chip)) chip.SetQuote(quote,_errorLookup(quote.Id));
+        }
+
+        public void RefreshHealth()
+        {
+            foreach (var pair in _chips) pair.Value.SetQuote(_quoteLookup(pair.Key),_errorLookup(pair.Key));
+        }
+
+        private string CurrentModeLabel
+        {
+            get { return _state.State.Floating ? "桌面悬浮" : _floating ? "任务栏上方悬浮" :
+                _leftDock ? "任务栏左侧行情区" : "任务栏内嵌"; }
+        }
+
         public string BuildTaskbarDiagnostics()
         {
             var sb = new StringBuilder();
+            var dpi = VisualTreeHelper.GetDpi(this);
             TaskbarMetrics m = _metrics;
             sb.AppendLine("检测时间：" + DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss"));
             if (m == null)
@@ -587,14 +681,7 @@ namespace MarketDock
             sb.AppendLine("检测方式：" + (m.IsWindows11
                 ? "Windows 11 新版任务栏（UI Automation 实际按钮边界）"
                 : "传统任务栏按钮区域"));
-            if (!m.TaskbarFound)
-            {
-                sb.AppendLine("任务栏：未找到");
-                sb.AppendLine("适配结论：" + m.Explanation);
-                sb.AppendLine("行情条状态：未显示");
-                sb.AppendLine("诊断日志：" + AppLog.FilePath);
-                return sb.ToString().TrimEnd();
-            }
+            if (!m.TaskbarFound) sb.AppendLine("任务栏：未找到");
             sb.AppendLine("任务栏范围：x=" + m.TaskbarLeft + ".." + m.TaskbarRight + "，y=" + m.TaskbarTop + ".." +
                           m.TaskbarBottom + "，高度 " + m.Height + " px");
             if (m.LeftBoundary > 0)
@@ -620,12 +707,13 @@ namespace MarketDock
             if (m.TrayLeft > 0) sb.AppendLine("系统托盘左边界：x=" + m.TrayLeft + " px");
             sb.AppendLine("任务栏右侧安全空位：" + m.AvailableWidth + " px（原始间隔 " + m.FreeGapWidth +
                           " px；右侧内嵌至少需 " + TaskbarGeometry.MinDockWidth + " px）");
-            sb.AppendLine("适配结论：" + m.Explanation);
-            sb.AppendLine("当前模式：" + m.ModeLabel);
-            if (IsVisible && m.Usable)
+            sb.AppendLine("适配结论：" + (_state.State.Floating ? "已启用桌面悬浮模式" :
+                (_floating && !m.IsFloating ? "未检测到足够的安全空位，自动悬浮" : m.Explanation)));
+            sb.AppendLine("当前模式：" + CurrentModeLabel);
+            if (IsVisible)
             {
-                sb.AppendLine("行情条位置：x=" + (int)Math.Round(Left) + "，y=" + (int)Math.Round(Top) +
-                              "；尺寸 " + (int)Math.Round(Width) + "×" + (int)Math.Round(Height) + " px");
+                sb.AppendLine("行情条位置：x=" + (int)Math.Round(Left * dpi.DpiScaleX) + "，y=" + (int)Math.Round(Top * dpi.DpiScaleY) +
+                              "；尺寸 " + (int)Math.Round(Width * dpi.DpiScaleX) + "×" + (int)Math.Round(Height * dpi.DpiScaleY) + " px");
                 int hidden = Math.Max(0, _pinnedItems.Count - _shownIds.Count);
                 sb.AppendLine("显示内容：已固定 " + _pinnedItems.Count + " 条，当前显示 " + _shownIds.Count + " 条" +
                               (hidden > 0 ? "，折叠 " + hidden + " 条到 +" + hidden : ""));
@@ -638,15 +726,15 @@ namespace MarketDock
             {
                 sb.AppendLine("行情条当前：未显示");
             }
-            if (m.IsCompactLeft)
+            if (_leftDock)
             {
                 sb.AppendLine("说明：已隐藏 MarketDock 标识，使用任务栏左侧无品牌紧凑区；行情以两行卡片显示代码、涨跌幅与最新价，点击任意行情或「自选」打开面板。");
             }
-            else if (m.IsFloating)
+            else if (_floating && !_state.State.Floating)
             {
-                sb.AppendLine("说明：Windows 11 任务栏没有足够空间时，行情条会自动悬浮在任务栏正上方，不遮挡程序按钮与托盘。");
+                sb.AppendLine("说明：任务栏没有足够空间时，行情条会自动悬浮在任务栏正上方，不遮挡程序按钮与托盘。");
             }
-            else if (m.Usable)
+            else if (!_floating)
             {
                 sb.AppendLine("说明：行情条位于程序按钮与系统托盘之间的真实空位，并会在点击任务栏后继续保持置顶。");
             }
@@ -654,107 +742,67 @@ namespace MarketDock
             return sb.ToString().TrimEnd();
         }
 
-        /// <summary>Update one chip without rebuilding the bar.</summary>
-        public void UpdateQuote(Quote quote)
-        {
-            if (quote == null) return;
-            TickerChip chip;
-            if (_chips.TryGetValue(quote.Id, out chip)) chip.SetQuote(quote);
-        }
 
         private sealed class TickerChip : ActionBorder
         {
             private readonly FavoriteItem _fav;
             private readonly TextBlock _price;
             private readonly TextBlock _pct;
-            private readonly bool _compact;
             public readonly string FavoriteId;
 
-            public TickerChip(FavoriteItem fav, Quote initial, Action<string> clicked, bool compact, double width)
+            private readonly bool _compact, _twoLine;
+            public TickerChip(FavoriteItem fav, Action<string> clicked, double width, bool compact, bool twoLine)
             {
-                _fav = fav;
-                _compact = compact;
-                FavoriteId = fav.Id;
-                Width = width; Height = compact ? 36 : 30; CornerRadius = new CornerRadius(4);
-                Background = Brushes.Transparent; VerticalAlignment = VerticalAlignment.Center;
-                BorderBrush = Palette.Line; BorderThickness = new Thickness(1, 0, 0, 0);
-                if (compact)
+                _fav=fav; _compact=compact; FavoriteId=fav.Id;
+                _twoLine=twoLine;
+                Width=width; Height=twoLine?36:28; CornerRadius=new CornerRadius(4);
+                Background=Brushes.Transparent; VerticalAlignment=VerticalAlignment.Center;
+                BorderBrush=Palette.Line; BorderThickness=new Thickness(1,0,0,0);
+                string code=Catalog.DeriveBandCode(fav);
+                if (fav.Source==Catalog.SrcOkx && code.Length>(compact?5:6))
+                    code=RowVisuals.Code(fav).Substring(0,compact?2:3)+"…永续";
+                var label=Ui.Txt(code,compact?10.5:11.5,Palette.InkSoft,true);
+                label.MaxWidth=compact?52:66;
+                _price=Ui.Txt("…",13,Palette.Ink,true,true);
+                _price.TextAlignment=TextAlignment.Right;
+                _price.Margin=new Thickness(2,0,3,0);
+                _pct=Ui.Txt("",11.5,Palette.Flat,true,true);
+                _pct.TextAlignment=TextAlignment.Right;
+                var priceBox=new Viewbox { Child=_price, Stretch=Stretch.Uniform, StretchDirection=StretchDirection.DownOnly, HorizontalAlignment=HorizontalAlignment.Right };
+                var pctBox=new Viewbox { Child=_pct, Stretch=Stretch.Uniform, StretchDirection=StretchDirection.DownOnly, HorizontalAlignment=HorizontalAlignment.Right };
+                if (twoLine)
                 {
-                    // Two-line tile for the narrow Win11 left-side quote zone:
-                    // code + change on top, bold last price below. This keeps all
-                    // essential quote information readable in roughly 90-100 px.
-                    var compactGrid = new Grid { Margin = new Thickness(6, 2, 6, 2), VerticalAlignment = VerticalAlignment.Center };
-                    compactGrid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-                    compactGrid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-                    compactGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-                    compactGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-                    var compactLabel = Ui.Txt(Catalog.DeriveBandCode(fav), 9.2, Palette.Muted, false);
-                    compactLabel.VerticalAlignment = VerticalAlignment.Center;
-                    compactLabel.TextTrimming = TextTrimming.CharacterEllipsis;
-                    Grid.SetRow(compactLabel, 0);
-                    Grid.SetColumn(compactLabel, 0);
-                    compactGrid.Children.Add(compactLabel);
-                    _price = Ui.Txt("…", 12.4, Palette.Ink, true, true);
-                    _price.HorizontalAlignment = HorizontalAlignment.Stretch;
-                    _price.TextAlignment = TextAlignment.Right;
-                    _price.Margin = new Thickness(0, -1, 0, 0);
-                    Grid.SetRow(_price, 1);
-                    Grid.SetColumn(_price, 0);
-                    Grid.SetColumnSpan(_price, 2);
-                    compactGrid.Children.Add(_price);
-                    _pct = Ui.Txt("", 9.3, Palette.Flat, true, false);
-                    _pct.FontFamily = Fonts.Latin;
-                    _pct.HorizontalAlignment = HorizontalAlignment.Right;
-                    _pct.VerticalAlignment = VerticalAlignment.Center;
-                    _pct.TextAlignment = TextAlignment.Right;
-                    _pct.Margin = new Thickness(3, 0, 0, 0);
-                    Grid.SetRow(_pct, 0);
-                    Grid.SetColumn(_pct, 1);
-                    compactGrid.Children.Add(_pct);
-                    Child = compactGrid;
+                    label.FontSize=9.5;
+                    var top=Ui.Columns(new double[]{-1,0},label,pctBox);
+                    var stack=new StackPanel { Margin=new Thickness(4,0,4,0), VerticalAlignment=VerticalAlignment.Center };
+                    stack.Children.Add(top);
+                    stack.Children.Add(priceBox);
+                    Child=stack;
                 }
                 else
                 {
-                    var grid = new Grid { Margin = new Thickness(9, 0, 6, 0), VerticalAlignment = VerticalAlignment.Center };
-                    grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-                    grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-                    grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(50) });
-                    var label = Ui.Txt(Catalog.DeriveBandCode(fav), 10.1, Palette.Muted, false);
-                    label.VerticalAlignment = VerticalAlignment.Center;
-                    Grid.SetColumn(label, 0);
-                    grid.Children.Add(label);
-                    _price = Ui.Txt("…", 12.8, Palette.Ink, true, true);
-                    _price.HorizontalAlignment = HorizontalAlignment.Right;
-                    _price.TextAlignment = TextAlignment.Right;
-                    _price.Margin = new Thickness(3, 0, 5, 0);
-                    Grid.SetColumn(_price, 1);
-                    grid.Children.Add(_price);
-                    _pct = Ui.Txt("", 10.6, Palette.Flat, true, false);
-                    _pct.FontFamily = Fonts.Latin;
-                    _pct.HorizontalAlignment = HorizontalAlignment.Right;
-                    _pct.TextAlignment = TextAlignment.Right;
-                    Grid.SetColumn(_pct, 2);
-                    grid.Children.Add(_pct);
-                    Child = grid;
+                    var grid=Ui.Columns(new double[]{0,-1,compact?45:52},label,priceBox,pctBox);
+                    grid.Margin=new Thickness(compact?4:8,0,compact?4:8,0);
+                    Child=grid;
                 }
-                MouseEnter += (s, e) => { Background = Palette.B("#E8DFCF"); };
-                MouseLeave += (s, e) => { Background = Brushes.Transparent; };
-                Activated += () => clicked(fav.Id);
-                AutomationProperties.SetName(this, "打开 " + fav.Name + " " + fav.Market + " 行情");
-                ToolTipService.SetInitialShowDelay(this, 600);
-                ToolTip = fav.Name + " · " + fav.Market + "\n" + fav.Symbol + "\n点击打开自选 · 左右拖动调整任务栏顺序";
-                if (initial != null) SetQuote(initial);
+                Ui.Hover(this,h=>Background=h?Palette.PanelHover:Brushes.Transparent);
+                Activated+=()=>clicked(fav.Id);
+                AutomationProperties.SetName(this,"打开 "+fav.Name+" "+fav.Market+" 行情");
+                ToolTipService.SetInitialShowDelay(this,400);
             }
 
-            public void SetQuote(Quote q)
+            public void SetQuote(Quote q,string error)
             {
-                if (q == null) { _price.Text = "…"; _pct.Text = ""; return; }
-                _price.Text = Fmt.Price(q.Price, _fav);
-                _price.FontSize = _compact
-                    ? (_price.Text.Length > 9 ? 10.8 : 12.4)
-                    : (_price.Text.Length > 10 ? 11.3 : 12.8);
-                _pct.Text = Fmt.BandChange(q);
-                _pct.Foreground = Fmt.ChangeColor(q);
+                string issue=QuoteHealth.Problem(q,error,DateTime.UtcNow);
+                _price.Text=q==null?"—":Fmt.Price(q.Price,_fav);
+                _price.FontSize=_twoLine ? (_price.Text.Length>9?10.8:12.4) : _compact ? (_price.Text.Length>7?10:11.5) : (_price.Text.Length>10?11:13);
+                _price.Foreground=issue!=null?Palette.Muted:Palette.Ink;
+                _pct.Text=issue??Fmt.BandChange(q);
+                _pct.FontSize=_twoLine ? 9.5 : _compact ? 10.5 : 11.5;
+                _pct.Foreground=issue!=null?Palette.Warn:Fmt.ChangeColor(q);
+                ToolTip=_fav.Symbol+" · "+_fav.Market+"\n"+_price.Text+"  "+_pct.Text+
+                    (q==null?"":"  "+q.MarketState+" · 接收 "+Fmt.TimeLocal(q.ReceivedAtUtc))+
+                    (error==null?"":"\n"+error)+"\n打开自选 · 左右拖动排序";
             }
         }
     }
